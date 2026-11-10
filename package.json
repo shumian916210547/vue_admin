@@ -61,6 +61,7 @@
     "serve": "vue-cli-service serve --port 4200",
     "build": "vue-cli-service build",
     "security:check": "node scripts/security-check.js",
+    "test:regression": "node scripts/regression-check.js",
     "audit:prod": "npm audit --omit=dev --audit-level=high"
   },
   "overrides": {

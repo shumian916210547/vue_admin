@@ -2,12 +2,12 @@
   <el-dialog
     v-model="visible"
     class="common-preview"
-    :title="className"
+    :title="displayName || className"
     :width="dialogWidth"
     draggable
     destroy-on-close
   >
-    <el-descriptions :title="dataMap.name" :column="2" border size="small">
+    <el-descriptions :title="dataMap.name" :column="isNarrow ? 1 : 2" border size="small">
       <el-descriptions-item
         v-for="(key, index) in Object.keys(props.fields)"
         :key="index"
@@ -20,7 +20,9 @@
 </template>
 
 <script setup>
+import { useMediaQuery } from "@vueuse/core";
 import { computed, ref, watch } from "vue";
+import { data_dict } from "@/utils/dataDict";
 
 const emit = defineEmits(["update:modelValue"]);
 const props = defineProps({
@@ -28,6 +30,7 @@ const props = defineProps({
     required: true,
     type: String,
   },
+  displayName: { type: String, default: "" },
   fields: {
     required: true,
     type: Object,
@@ -44,6 +47,7 @@ const props = defineProps({
 
 const visible = ref(props.modelValue);
 const modalWidth = ref("600px");
+const isNarrow = useMediaQuery("(max-width: 699px)");
 
 /**
  * 将父组件的预览可见状态同步到 Element Plus Dialog。
@@ -74,15 +78,8 @@ watch(visible, (nextVisible) => {
  */
 const colValue = (value, colOption) => {
   if (value === null || value === undefined || value === "") return "未设置";
-  if (colOption.type === "Array" && Array.isArray(value)) {
-    return value
-      .map((item) => (colOption.isPointer ? item?.name || item?.objectId : item))
-      .filter(Boolean)
-      .join("\n");
-  }
-  if (colOption.type === "Pointer") return value?.name || value?.objectId || value;
-  return value;
+  return data_dict({ key: "value" }, { value }, { value: colOption });
 };
 
-const dialogWidth = computed(() => (window.innerWidth < 700 ? "calc(100% - 24px)" : modalWidth.value));
+const dialogWidth = computed(() => (isNarrow.value ? "calc(100% - 24px)" : modalWidth.value));
 </script>

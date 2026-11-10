@@ -23,9 +23,17 @@ const matchMethod = (field) => {
  * @param {unknown} value 表单或查询状态中的筛选值。
  * @returns {boolean} 值不是 undefined、null 或空字符串时返回 true。
  */
-const hasFilterValue = (value) => value !== undefined && value !== null && value !== "";
+const hasFilterValue = (value) =>
+  value !== undefined && value !== null && value !== "" &&
+  (!Array.isArray(value) || value.length > 0);
 
-/* 查询所有数据 */
+/**
+ * 按 BFF 每页 500 条上限完整读取选项/导出数据，保留 false、0 筛选；授权始终由服务端执行。
+ * @param {string} className 必填，Parse 类名。
+ * @param {Record<string, unknown>} [where] 可选，精确筛选；默认当前企业的兼容条件。
+ * @returns {Promise<Array<Record<string, unknown>>>} 完整记录数组。
+ * @throws {Error} 任一分页请求失败或超过服务端可分页范围时抛出，避免把截断数据当作完整导出。
+ */
 export const findAll = async (
   className,
   where = { company: sessionStorage.getItem("companyId") }
@@ -38,26 +46,31 @@ export const findAll = async (
       className != "_Session" &&
       className != "Permission"
     ) {
-      if (where[key]) table.equalTo(key, where[key]);
+      if (hasFilterValue(where[key])) table.equalTo(key, where[key]);
     }
   });
-  table.limit(10000);
-  table.descending("createdAt");
+  table.limit(500);
+  table.descending("createdAt,objectId");
   table.includeAll();
-  return (
-    await table.find().catch((err) => {
-      handleParseError(err);
-    })
-  )
-    ?.filter((item) => {
-      return item.id;
-    })
-    ?.map((item) => {
-      return item.toJSON();
-    });
+  const records = [];
+  let offset = 0;
+  while (true) {
+    table.skip(offset);
+    const result = await table.findWithCount();
+    records.push(...result.data.filter((item) => item.id).map((item) => item.toJSON()));
+    offset += result.data.length;
+    if (offset >= result.count || !result.data.length) return records;
+    if (offset > 100000) throw new Error("数据超过可导出范围，请缩小数据范围后重试。");
+  }
 };
 
-/* 查询列表 */
+/**
+ * 使用统一分页状态查询列表；空数组不筛选，日期区间转为包含上下界的 Date 条件。
+ * @param {{className: string, pageSize?: number, pageNum?: number, where?: object, filterFilds?: object}} query 必填，分页及 Schema 筛选状态。
+ * @param {Record<string, unknown>} [where={}] 可选，附加筛选条件。
+ * @returns {Promise<FindList>} 当前页与总数；保持 BFF 排序。
+ * @throws {Error} 网络、权限或无效日期错误向页面抛出，由页面统一反馈并保留旧数据。
+ */
 export const findList = async (query, where = {}) => {
   const { className, pageSize, pageNum } = query;
   const filters = Object.assign({}, where, query.where);
@@ -72,20 +85,29 @@ export const findList = async (query, where = {}) => {
   }
   Object.keys(filters).forEach((key) => {
     if (hasFilterValue(filters[key])) {
-      table[matchMethod(query.filterFilds?.[key])](key, filters[key]);
+      const field = query.filterFilds?.[key];
+      if (field?.type === "Date") {
+        const value = filters[key];
+        if (Array.isArray(value)) {
+          if (value.length !== 2 || value.some((item) => !hasFilterValue(item))) return;
+          table.greaterThanOrEqualTo(key, new Date(value[0]));
+          table.lessThanOrEqualTo(key, new Date(value[1]));
+        } else {
+          table.equalTo(key, new Date(value));
+        }
+      } else {
+        const value = field?.type === "Array" && !Array.isArray(filters[key])
+          ? [filters[key]] : filters[key];
+        table[matchMethod(field)](key, value);
+      }
     }
   });
   table.limit(pageSize || 200);
   table.skip((pageSize || 200) * (pageNum ? pageNum - 1 : 0));
-  table.descending("createdAt");
+  table.descending("createdAt,objectId");
   table.includeAll();
-  try {
-    const [records, count] = await Promise.all([table.find(), table.count()]);
-    return new FindList(records.map((item) => item.toJSON()), count);
-  } catch (error) {
-    handleParseError(error);
-    return new FindList();
-  }
+  const { data, count } = await table.findWithCount();
+  return new FindList(data.map((item) => item.toJSON()), count);
 };
 
 /* 查询字段 */
@@ -98,31 +120,40 @@ export const findSchema = async (query) => {
   });
 };
 
-/* 新增一行 */
+/**
+ * 按 Schema 规范化可写字段，清空关联时写 null，日期字符串转换为 Date，避免普通字符串写入 Date 字段。
+ * @param {{type?: string, targetClass?: string, isPointer?: boolean}} field 必填，字段 Schema 元数据。
+ * @param {unknown} value 必填，已校验的表单字段值，允许空值。
+ * @returns {unknown} Parse 适配层可序列化的字段值；无效日期由后续序列化抛出错误。
+ */
+const fieldValue = (field, value) => {
+  if (field.type === "Date") {
+    if (value === "" || value === null || value === undefined) return null;
+    return value?.__type === "Date" ? value : new Date(value);
+  }
+  if (field.type === "Pointer") {
+    const id = typeof value === "object" ? value?.objectId : value;
+    return id ? { __type: "Pointer", className: field.targetClass, objectId: id } : null;
+  }
+  if (field.type === "Array" && field.isPointer) {
+    return (value || []).map((item) => ({
+      __type: "Pointer", className: field.targetClass,
+      objectId: typeof item === "object" ? item.objectId : item,
+    }));
+  }
+  return value;
+};
+
+/**
+ * 按 Schema 创建业务记录，Pointer 和 Date 沿用统一编码，成功后通知用户。
+ * @param {{className: string, fields: object, params: object}} input 必填，目标表、字段元数据及已校验表单值。
+ * @returns {Promise<void>} 写入和通知完成；服务错误由 Capture 提示并向调用方抛出。
+ */
 export const InsertRow = async ({ className, fields, params }) => {
   const Table = Parse.Object.extend(className);
   const table = new Table();
   Object.keys(params).forEach((key) => {
-    if (fields[key].type == "Pointer" && params[key]) {
-      table.set(key, {
-        __type: fields[key].type,
-        className: fields[key].targetClass,
-        objectId: params[key],
-      });
-    } else if (fields[key].type == "Array" && fields[key].isPointer) {
-      table.set(
-        key,
-        params[key]?.map((item) => {
-          return {
-            __type: "Pointer",
-            className: fields[key].targetClass,
-            objectId: item,
-          };
-        })
-      );
-    } else {
-      table.set(key, params[key]);
-    }
+    table.set(key, fieldValue(fields[key], params[key]));
   });
   if (sessionStorage.getItem("companyId")) {
     table.set("company", {
@@ -136,39 +167,25 @@ export const InsertRow = async ({ className, fields, params }) => {
       title: sessionStorage.getItem("pageName"),
       message:
         (success.get("name") || success.get("objectId")) + "新增成功",
-      duration: 0.5,
+      duration: 3000,
     });
     /*  UpdateTablePermission(className, success) */
   });
 };
 
-/* 修改一行 */
+/**
+ * 查询已授权的目标记录后只保存本次表单字段，避免回传无关只读属性或覆盖其他用户更新。
+ * @param {{className: string, fields: object, params: {objectId: string}}} input 必填，目标类、字段和含记录 ID 的表单值。
+ * @returns {Promise<void>} 写入和成功提示完成；查询或保存失败由 Capture 提示并抛出。
+ */
 export const UpdateById = async ({ className, fields, params }) => {
   const Table = new Parse.Query(className);
   Table.equalTo("objectId", params.objectId);
-  const table = await Table.first();
+  const table = await Capture(Table.first());
+  if (!table) return Capture(Promise.reject(new Error("记录不存在或已删除，请刷新列表。")));
   Object.keys(params).forEach((key) => {
     if (key !== "objectId") {
-      if (fields[key].type == "Pointer" && params[key]) {
-        table.set(key, {
-          __type: fields[key].type,
-          className: fields[key].targetClass,
-          objectId: params[key],
-        });
-      } else if (fields[key].type == "Array" && fields[key].isPointer) {
-        table.set(
-          key,
-          params[key]?.map((item) => {
-            return {
-              __type: "Pointer",
-              className: fields[key].targetClass,
-              objectId: item,
-            };
-          })
-        );
-      } else {
-        table.set(key, params[key]);
-      }
+      table.set(key, fieldValue(fields[key], params[key]));
     }
   });
   if (sessionStorage.getItem("companyId")) {
@@ -178,27 +195,32 @@ export const UpdateById = async ({ className, fields, params }) => {
       objectId: sessionStorage.getItem("companyId"),
     });
   }
-  return await Capture(table.save()).then((success) => {
+  return await Capture(table.save({ fields: Object.keys(params).filter((key) => key !== "objectId") })).then((success) => {
     ElNotification.success({
       title: sessionStorage.getItem("pageName"),
       message:
         (success.get("name") || success.get("objectId")) + "修改成功",
-      duration: 0.5,
+      duration: 3000,
     });
   });
 };
 
-/* 删除一行 */
+/**
+ * 删除已由界面二次确认的记录，服务端仍执行授权与租户校验。
+ * @param {{className: string, objectId: string}} input 必填，目标表名和记录 ID。
+ * @returns {Promise<void>} 删除和成功通知完成；不存在或请求失败时 Capture 提示并抛出。
+ */
 export const removeById = async ({ className, objectId }) => {
   const Table = new Parse.Query(className);
   Table.equalTo("objectId", objectId);
-  const table = await Table.first();
+  const table = await Capture(Table.first());
+  if (!table) return Capture(Promise.reject(new Error("记录不存在或已删除，请刷新列表。")));
   return await Capture(table.destroy()).then((success) => {
     ElNotification.success({
       title: sessionStorage.getItem("pageName"),
       message:
         (success.get("name") || success.get("objectId")) + "删除成功",
-      duration: 0.5,
+      duration: 3000,
     });
   });
 };

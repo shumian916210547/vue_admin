@@ -410,9 +410,36 @@ a:focus-visible,
 
 .el-dialog__footer,
 .el-drawer__footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--app-space-sm);
   flex: 0 0 auto;
   padding: var(--app-space) var(--app-panel-padding);
   border-top: 1px solid var(--app-border-soft);
+}
+
+.el-dialog__footer > .el-button + .el-button,
+.el-drawer__footer > .el-button + .el-button {
+  margin-left: 0;
+}
+
+.el-notification,
+.el-message {
+  max-width: calc(100vw - 32px);
+  border-color: var(--app-border-soft);
+  border-radius: var(--app-radius);
+  background: var(--app-surface-raised);
+  box-shadow: var(--app-shadow);
+}
+
+.el-notification__title {
+  color: var(--app-ink);
+}
+
+.el-notification__content {
+  color: var(--app-text);
+  overflow-wrap: anywhere;
 }
 
 .el-drawer {
@@ -705,6 +732,13 @@ a:focus-visible,
 }
 
 @media (max-width: 768px) {
+  // 多字段筛选只在自身区域滚动，为数据表和分页保留高度。
+  .common-table__filters {
+    max-height: 38dvh;
+    overflow: auto;
+    overscroll-behavior: contain;
+  }
+
   .management-page__heading {
     margin-bottom: var(--app-space);
     align-items: stretch;
@@ -747,7 +781,7 @@ a:focus-visible,
 
   .app-content.app-content--list .list-page__middle,
   .app-content.app-content--list .common-table__middle {
-    min-height: 240px;
+    min-height: var(--app-list-min-height);
     flex: 1 0 auto;
   }
 }

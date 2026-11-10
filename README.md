@@ -134,3 +134,11 @@ npm run audit:prod
 建议设置以下 Topics（按仓库实际能力维护）：
 
 `vue3`、`vue-admin`、`admin-dashboard`、`admin-template`、`low-code`、`schema-driven`、`dynamic-form`、`dynamic-crud`、`rbac`、`multi-tenant`、`organization-tree`、`element-plus`、`parse-server`、`postgresql`、`enterprise-admin`。
+
+## 通用功能回归
+
+`npm run test:regression` 不连接真实 API，验证空值/日期复制、Schema 字段保存、Pointer 清空、1203 条数据完整分页、筛选和 Axios 会话恢复。运行前安装包含开发依赖的项目依赖。
+
+通用表单、预览和导出优先显示 Schema 的中文别名；自动生成页面采用统一标题。列表查询从第一页开始并保护最新请求结果，失败保留已加载数据。保存期间禁止重复提交与关闭，手机和深色模式复用统一令牌。构建后使用 `node dist/app.js` 提供前端，由后端仓库的 `npm run test:admin-ui` 执行全部使用模拟 API 的浏览器回归。
+
+完整修复范围、真实隔离集成验证及限制见 [质量记录](QUALITY_REPORT.md)。配套后端提供 `npm run test:integration`，可新建独立临时 PostgreSQL 集群运行真实持久化和界面回归。

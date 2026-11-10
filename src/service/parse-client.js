@@ -3,8 +3,14 @@ import { clearCsrfToken, request, setCsrfToken } from "./api-client";
 const AUTH_CONTEXT_KEY = "shumian_admin_auth_context";
 const RESERVED_KEYS = new Set(["__proto__", "prototype", "constructor"]);
 
+/**
+ * 复制 API 载荷并按 Parse 约定编码 Date，过滤保留键；不修改原始表单数据。
+ * @param {unknown} value 必填，原始值、日期、Parse 对象或嵌套数组/对象。
+ * @returns {unknown} 可 JSON 序列化的独立数据；无效日期抛出 RangeError。
+ */
 const copy = (value) => {
   if (value === null || value === undefined || typeof value !== "object") return value;
+  if (value instanceof Date) return { __type: "Date", iso: value.toISOString() };
   if (value instanceof ParseObject) return value.toJSON();
   if (Array.isArray(value)) return value.map(copy);
   return Object.entries(value).reduce((result, [key, child]) => {
@@ -189,6 +195,28 @@ class Query {
     return this;
   }
 
+  /**
+   * 添加日期区间的包含下界条件，不在浏览器替代后端 Schema 与权限校验。
+   * @param {string} field 必填，Date 类型字段名。
+   * @param {Date} value 必填，区间开始时间。
+   * @returns {Query} 当前查询对象；仅更新查询条件。
+   */
+  greaterThanOrEqualTo(field, value) {
+    this.filters.push({ field, operator: "greaterThanOrEqualTo", value: copy(value) });
+    return this;
+  }
+
+  /**
+   * 添加日期区间的包含上界条件。
+   * @param {string} field 必填，Date 类型字段名。
+   * @param {Date} value 必填，区间结束时间。
+   * @returns {Query} 当前查询对象；仅更新查询条件。
+   */
+  lessThanOrEqualTo(field, value) {
+    this.filters.push({ field, operator: "lessThanOrEqualTo", value: copy(value) });
+    return this;
+  }
+
   containedIn(field, values) {
     this.filters.push({ field, operator: "containedIn", value: dehydrate(values) });
     return this;
@@ -249,6 +277,18 @@ class Query {
   async find() {
     const result = await this._execute();
     return result.data.map((record) => new ParseObject(this.className, record));
+  }
+
+  /**
+   * 一次请求读取记录与总数，避免列表为 count 再次查询造成竞态和重复开销。
+   * @returns {Promise<{data: ParseObject[], count: number}>} 同一 BFF 响应的分页结果；请求失败向调用方抛出。
+   */
+  async findWithCount() {
+    const result = await this._execute();
+    return {
+      data: result.data.map((record) => new ParseObject(this.className, record)),
+      count: result.count,
+    };
   }
 
   async first() {

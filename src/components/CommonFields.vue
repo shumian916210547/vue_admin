@@ -31,7 +31,7 @@
       "
     >
       <p v-for="(item, index) in record[column.key]" :key="index">
-        {{ item.name || item.objectId }}
+        {{ item?.name || item?.objectId }}
       </p>
     </template>
     <template v-else-if="fields[column.key]?.type == 'Object'">
@@ -51,22 +51,22 @@
     </template>
     <template v-else-if="fields[column.key]?.type == 'Date'">
       <p>
-        {{ moment(record[column.key]).format("YYYY-MM-DD HH:mm:ss") }}
+        {{ data_dict(column, record, fields) || "未设置" }}
       </p>
     </template>
     <template v-else-if="fields[column.key]?.type == 'Pointer'">
       <p>
-        {{ record[column.key]?.name || record[column.key] }}
+        {{ data_dict(column, record, fields) }}
       </p>
     </template>
     <template v-else>
-      <p>{{ record[column.key] }}</p>
+      <p>{{ data_dict(column, record, fields) }}</p>
     </template>
   </template>
 </template>
 
 <script setup>
-import moment from "moment";
+import { data_dict } from "@/utils/dataDict";
 import { getElementIcon } from "@/utils/element";
 const props = defineProps({
   column: {

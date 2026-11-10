@@ -65,14 +65,14 @@
     </CommonPage>
 
     <!-- 路由编辑 -->
-    <CommonForm :className="'Route'" :fields="formFields" :editState="editState" :type="modalState.type"
-      v-model="modalState.show" @onOk="handleSubmit"></CommonForm>
+    <CommonForm :className="'Route'" displayName="路由" :fields="formFields" :editState="editState" :type="modalState.type"
+      v-model="modalState.show" :saving="saving" @onOk="handleSubmit"></CommonForm>
   </section>
 </template>
 
 <script setup>
 import CommonPage from "@/components/CommonPage.vue";
-import { onMounted, reactive, ref, watch } from "vue";
+import { reactive, ref, watch } from "vue";
 import moment from "moment";
 import { deepClone } from "@/utils/utils";
 import {
@@ -105,6 +105,7 @@ const routeId = await queryRouteId();
 const permissions = await queryPermission(routeId);
 
 const commonPage = ref();
+const saving = ref(false);
 const modalState = reactive({
   type: "add",
   show: false,
@@ -130,47 +131,67 @@ const handleAdd = (arg) => {
   editState["routes"] = arg.routes || [];
 };
 
-/* 编辑路由 */
+/**
+ * 按当前记录回填所有路由字段，缺失字段也覆盖旧值，避免连续编辑串用上次输入。
+ * @param {object} record 必填，包含 routes 的模块记录。
+ * @param {number} index 必填，当前路由在 routes 中的索引，从 0 开始。
+ * @returns {void} 更新编辑快照并打开弹窗，不修改原始记录。
+ */
 const handleEdit = (record, index) => {
   editState["moduleId"] = record.objectId;
   editState["routes"] = deepClone(record.routes);
   modalState.type = "edit";
-  Object.keys(record.routes[index]).forEach((key) => {
-    if (Object.keys(fields).includes(key)) {
-      editState[key] = record.routes[index][key];
-    }
+  Object.keys(fields).forEach((key) => {
+    editState[key] = record.routes[index][key];
   });
   editState["index"] = index;
   modalState.show = true;
 };
 
-/* 删除路由 */
+/**
+ * 删除已确认的子路由并同步模块引用，始终使用新数组，不在请求成功前移除界面记录。
+ * @param {object} record 必填，包含 routes 的模块记录。
+ * @param {number} index 必填，要删除路由的数组索引，从 0 开始。
+ * @returns {Promise<void>} 成功或失败后刷新服务端状态；Capture 负责请求失败提示。
+ */
 const handleDelete = async (record, index) => {
-  await DeleteRoute(record.routes.splice(index, 1)[0]);
-  await ModuleUpdateRoute(
-    record.objectId,
-    record.routes.map((item) => {
-      item.__type = "Pointer";
-      return item;
-    })
-  );
-  await commonPage.value.loadData(commonPage.value.queryState);
+  try {
+    await DeleteRoute(record.routes[index]);
+    await ModuleUpdateRoute(
+      record.objectId,
+      record.routes.filter((item, routeIndex) => routeIndex !== index).map((item) => ({
+        __type: "Pointer", className: "Route", objectId: item.objectId,
+      }))
+    );
+  } finally {
+    await commonPage.value.loadData(commonPage.value.queryState);
+  }
 };
 
-/* 上传数据 */
+/**
+ * 保存路由元数据，写入期间锁定表单，失败保留输入供重试。
+ * @param {Record<string, unknown>} arg 必填，已校验的路由字段。
+ * @returns {Promise<void>} 成功关闭弹窗并刷新模块；错误由 Capture 显示。
+ */
 const handleSubmit = async (arg) => {
-  switch (modalState.type) {
-    case "add":
-      await UpdateById(editState.moduleId, arg);
-      break;
-    case "edit":
-      await UpdateRoute({ ...editState.routes[editState.index], ...arg });
-      break;
-    default:
-      break;
+  if (saving.value) return;
+  saving.value = true;
+  try {
+    switch (modalState.type) {
+      case "add":
+        await UpdateById(editState.moduleId, arg);
+        break;
+      case "edit":
+        await UpdateRoute({ ...editState.routes[editState.index], ...arg });
+        break;
+      default:
+        break;
+    }
+    modalState.show = false;
+    await commonPage.value?.loadData(commonPage.value.queryState);
+  } finally {
+    saving.value = false;
   }
-  modalState.show = false;
-  await commonPage.value?.loadData(commonPage.value.queryState);
 };
 let fields = reactive({});
 const columns = reactive([]);

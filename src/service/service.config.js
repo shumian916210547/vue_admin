@@ -10,15 +10,15 @@ import Parse from "@/service/parse-client";
 export const handleParseError = (error) => {
   const isSessionError =
     error?.code === Parse.Error.INVALID_SESSION_TOKEN ||
-    error?.status === 401 ||
-    error?.status === 403;
+    error?.status === 401;
 
   ElNotification.error({
-    title: isSessionError ? "会话已失效" : "操作未完成",
+    title: isSessionError ? "会话已失效" : error?.status === 403 ? "没有操作权限" : "操作未完成",
     message: isSessionError
       ? "当前登录状态已失效，请重新登录后继续操作。"
-      : "服务暂时无法完成此操作，请检查输入或稍后重试。",
-    duration: 3,
+      : error?.status === 403 ? "当前账号未获授权，请联系管理员检查岗位和数据范围。"
+        : "服务暂时无法完成此操作，请检查输入或稍后重试。",
+    duration: 3000,
   });
 };
 

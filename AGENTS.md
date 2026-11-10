@@ -7,7 +7,7 @@
 ```text
 vue_admin/
 ├─ public/                       # 浏览器安全的运行时配置和静态资源
-├─ scripts/                      # 安全检查
+├─ scripts/                      # 安全检查与离线通用功能回归
 ├─ src/
 │  ├─ assets/scss/               # tokens.scss、global.scss、Layout.scss
 │  ├─ components/                # 布局、动态表格、动态表单、上传、协同表格与 camera 播放器

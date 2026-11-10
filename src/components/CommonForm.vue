@@ -4,13 +4,16 @@
     :class="['common-form-modal', { 'common-form-modal--fullscreen': isFullscreen }]"
     :width="modalWidth"
     :fullscreen="isFullscreen"
+    :close-on-click-modal="!busy"
+    :close-on-press-escape="!busy"
+    :show-close="!busy"
     draggable
     destroy-on-close
   >
     <template #header>
       <div class="common-form-modal__header">
         <div class="common-form-modal__title">
-          {{ modalType[type] + " " + className }}
+          {{ modalType[type] + " " + (displayName || className) }}
         </div>
         <el-tooltip :content="isFullscreen ? '退出全屏' : '全屏编辑'" placement="bottom">
           <el-button
@@ -38,7 +41,9 @@
       <el-form
         ref="formRef"
         class="common-form-modal__form"
+        :class="{ 'common-form-modal__form--wide': hasRichText }"
         :model="formState"
+        :disabled="busy"
         label-position="left"
         label-width="120px"
         size="small"
@@ -171,8 +176,8 @@
       </el-form>
     </div>
     <template #footer>
-      <el-button size="small" @click="visible = false">取消</el-button>
-      <el-button size="small" type="primary" @click="handleOk">确认</el-button>
+      <el-button size="small" :disabled="busy" @click="visible = false">取消</el-button>
+      <el-button size="small" type="primary" :loading="busy" @click="handleOk">确认</el-button>
     </template>
   </el-dialog>
 </template>
@@ -180,7 +185,7 @@
 <script setup>
 import { Close, FullScreen } from "@element-plus/icons-vue";
 import { ElNotification } from "element-plus";
-import { computed, reactive, ref, watch } from "vue";
+import { computed, nextTick, reactive, ref, watch } from "vue";
 
 import { findAll } from "@/service/base.service";
 import { isSelected } from "@/service/treeSelect.service";
@@ -196,6 +201,7 @@ const props = defineProps({
     required: true,
     type: String,
   },
+  displayName: { type: String, default: "" },
   fields: {
     required: true,
     type: Object,
@@ -212,6 +218,10 @@ const props = defineProps({
     type: Object,
     default: () => ({}),
   },
+  saving: {
+    type: Boolean,
+    default: false,
+  },
 });
 
 const modalType = {
@@ -223,12 +233,17 @@ const formWidth = ref("100%");
 const formMinHeight = ref("360px");
 const isFullscreen = ref(false);
 const formRef = ref();
+const validating = ref(false);
+const busy = computed(() => props.saving || validating.value);
 const visible = ref(props.modelValue);
 const formState = reactive({});
 const selectoptions = reactive({});
 const selectoptionsCopy = reactive({});
 const formFieldKeys = computed(() =>
   Object.keys(props.fields || {}).filter((key) => props.fields[key]?.editComponent)
+);
+const hasRichText = computed(() =>
+  formFieldKeys.value.some((key) => getEditComponent(props.fields[key]) === "RichTextEditor")
 );
 
 /**
@@ -338,6 +353,7 @@ watch(
   (nextVisible) => {
     visible.value = nextVisible;
     if (nextVisible) {
+      resetFormState();
       if (props.type === "edit") fillEditState();
       void loadAllSelectOptions();
     }
@@ -370,10 +386,11 @@ const toggleFullscreen = () => {
  * @returns {void} 按 Schema 默认值重建 formState。
  */
 const resetFormState = () => {
-  formRef.value?.resetFields?.();
+  formRef.value?.clearValidate?.();
+  Object.keys(formState).forEach((key) => { delete formState[key]; });
   formFieldKeys.value.forEach((key) => {
     const configuredDefault = props.fields[key]?.defaultValue;
-    formState[key] = configuredDefault ?? dataDefault(props.fields[key]?.type);
+    formState[key] = deepClone(configuredDefault ?? dataDefault(props.fields[key]?.type));
   });
 };
 
@@ -396,7 +413,8 @@ const fillEditState = () => {
         },
       ];
     } else {
-      formState[key] = deepClone(value);
+      formState[key] = field.type === "Date" && value?.__type === "Date"
+        ? value.iso : deepClone(value);
     }
   });
 };
@@ -427,21 +445,25 @@ const loadAllSelectOptions = async () => {
         .filter(Boolean)
     ),
   ];
-  await Promise.all(classNames.map((className) => loadSelectOptions(className)));
-  formFieldKeys.value.forEach((key) => {
-    if (props.fields[key]?.isPointer && Array.isArray(formState[key])) {
-      formState[key] = formState[key].map((item) => (typeof item === "object" ? item.objectId : item));
-    }
-  });
+  try {
+    await Promise.all(classNames.map((className) => loadSelectOptions(className)));
+    formFieldKeys.value.forEach((key) => {
+      if (props.fields[key]?.isPointer && Array.isArray(formState[key])) {
+        formState[key] = formState[key].map((item) => (item && typeof item === "object" ? item.objectId : item));
+      }
+    });
+  } catch (error) {
+    ElNotification.error({ title: "表单选项加载失败", message: error.message || "请重新打开表单后重试。" });
+  }
 };
 
 watch(
   () => props.fields,
   () => {
     if (props.type === "add") resetFormState();
-    if (formFieldKeys.value.some((key) => getEditComponent(props.fields[key]) === "RichTextEditor")) {
-      modalWidth.value = "1480px";
-      formWidth.value = "400px";
+    if (hasRichText.value) {
+      modalWidth.value = "1100px";
+      formWidth.value = "100%";
       formMinHeight.value = "420px";
     } else {
       modalWidth.value = "600px";
@@ -481,8 +503,13 @@ const fieldRules = (field, key) => [
  * @returns {Promise<void>} 校验成功后触发 onOk；失败时保留弹窗和字段提示。
  */
 const handleOk = async () => {
+  if (busy.value) return;
+  validating.value = true;
   try {
-    await formRef.value.validate();
+    if (!formRef.value || !await formRef.value.validate().catch(() => false)) {
+      ElNotification.warning({ title: "表单校验未通过", message: "请检查标记的字段后再提交。" });
+      return;
+    }
     const values = deepClone(formState);
     const params = deepClone(values);
     Object.keys(values).forEach((key) => {
@@ -491,11 +518,9 @@ const handleOk = async () => {
       }
     });
     emit("onOk", params);
-  } catch {
-    ElNotification.warning({
-      title: "表单校验未通过",
-      message: "请检查标记的字段后再提交。",
-    });
+    await nextTick();
+  } finally {
+    validating.value = false;
   }
 };
 
@@ -601,15 +626,26 @@ const disableSelect = async (items) => {
   position: relative;
 }
 
+.common-form-modal__form--wide {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: var(--app-space-lg);
+  align-items: start;
+}
+
 .common-form-modal__control {
   width: 100%;
 }
 
 .common-form-modal__rich-text-item {
-  position: absolute;
-  top: 0;
-  left: 420px;
-  width: 1000px;
+  min-width: 0;
+  align-items: flex-start;
+  grid-column: 1 / -1;
+}
+
+.common-form-modal__form :deep(.el-date-editor) {
+  width: 100%;
+  min-width: 0;
 }
 
 .form-option {
@@ -619,13 +655,10 @@ const disableSelect = async (items) => {
   white-space: normal;
 }
 
-@media (min-width: 901px) {
-  .common-form-modal--fullscreen .common-form-modal__rich-text-item {
-    width: calc(100% - 440px);
-  }
-}
-
 @media (max-width: 900px) {
+  .common-form-modal__form--wide {
+    grid-template-columns: minmax(0, 1fr);
+  }
   .common-form-modal__body {
     width: 100%;
     min-height: var(--common-form-min-height, 360px);
@@ -636,6 +669,18 @@ const disableSelect = async (items) => {
     top: auto;
     left: auto;
     width: 100%;
+  }
+}
+
+@media (max-width: 576px) {
+  .common-form-modal__form :deep(.el-form-item) {
+    display: block;
+  }
+
+  .common-form-modal__form :deep(.el-form-item__label) {
+    width: 100% !important;
+    justify-content: flex-start;
+    padding-bottom: var(--app-space-xs);
   }
 }
 </style>

@@ -2,6 +2,7 @@
   <CommonTable
     v-model:queryVal="queryState.where"
     :className="className"
+    :displayName="displayName"
     :tableColumns="tableColumns"
     :tableData="tableData"
     :queryState="queryState"
@@ -10,7 +11,7 @@
     :fields="fields"
     :tableLoading="tableLoading"
     @onQueryReset="handleReset()"
-    @onQuery="loadData(queryState)"
+    @onQuery="handleQuery"
     @onInsert="handleInsert()"
     @onChange="handleTableChange"
     @onDelete="handleDelete"
@@ -37,14 +38,17 @@
   </CommonTable>
   <CommonForm
     :className="className"
+    :displayName="displayName"
     :fields="formFields"
     :editState="editState"
+    :saving="saving"
     :type="formModal.type"
     v-model="formModal.show"
     @onOk="handleOk"
   ></CommonForm>
   <CommonPreview
     :className="className"
+    :displayName="displayName"
     :fields="formFields"
     v-model="previewMap.show"
     :dataMap="previewMap.data"
@@ -53,9 +57,11 @@
 </template>
 
 <script setup>
+import { onBeforeUnmount, provide, reactive, ref } from "vue";
+import { ElNotification } from "element-plus";
 import CommonTable from "@/components/CommonTable.vue";
-import CommonForm from "./CommonForm.vue";
-import CommonPreview from "./commonPreview.vue";
+import CommonForm from "@/components/CommonForm.vue";
+import CommonPreview from "@/components/commonPreview.vue";
 import {
   findSchema,
   findList,
@@ -63,12 +69,10 @@ import {
   removeById,
   UpdateById,
 } from "@/service/base.service";
-import { provide, reactive, ref } from "vue";
 import { deepClone } from "@/utils/utils";
 import { normalizeEditComponent } from "@/utils/element";
 import { defaultFields } from "@/service/schema.service";
 import { Mixins } from "@/mixins";
-import { ElNotification } from "element-plus";
 const emit = defineEmits(["add"]);
 const props = defineProps({
   className: {
@@ -85,7 +89,8 @@ const props = defineProps({
   },
 });
 const { getFilterField } = Mixins();
-let fields = reactive({});
+const fields = reactive({});
+const displayName = ref(props.className);
 const queryState = reactive({
   pageSize: 10,
   pageNum: 1,
@@ -105,16 +110,21 @@ const systemFields = defaultFields.map((item) => item.fieldName);
 
 const tableColumns = ref([]);
 
-let schemaFields = ref({});
+const schemaFields = ref({});
 
 const formFields = reactive({});
 provide("schemaFields", schemaFields);
-/* 获取table字段并且保存 */
+/**
+ * 加载 Schema 并规范化表格、表单与筛选字段；系统字段不进入编辑表单。
+ * @param {{className: string}} query 必填，目标业务表名。
+ * @returns {Promise<void>} 更新字段和列元数据；查询失败向初始化入口抛出。
+ */
 const loadFields = async (query) => {
   const result = await findSchema(query);
   if (!result) return;
+  displayName.value = result.get("nickName") || props.className;
 
-  Object.keys(result.get("fields")).forEach((key) => {
+  Object.keys(result.get("fields") || {}).forEach((key) => {
     const field = result.get("fields")[key] || {};
     fields[key] = {
       ...field,
@@ -136,7 +146,12 @@ const loadFields = async (query) => {
 /* 获取table表头 */
 const schemaColumns = ref([]);
 provide("schemaColumns", schemaColumns);
-const loadColumns = async (fields) => {
+/**
+ * 从 Schema 建立展示列与导出列，追加固定操作列。
+ * @param {Record<string, object>} fields 必填，已规范化的字段元数据。
+ * @returns {void} 更新 schemaColumns 与 tableColumns，不发起接口请求。
+ */
+const loadColumns = (fields) => {
   schemaColumns.value = Object.keys(fields).map((key) => ({
     title: fields[key].chineseName,
     dataIndex: key,
@@ -160,6 +175,11 @@ const loadColumns = async (fields) => {
 
 const tableData = ref([]);
 const tableLoading = ref(false);
+const saving = ref(false);
+const deleting = ref(false);
+/** 递增请求序号使最后发出的查询拥有提交结果的权限；卸载后也不再更新状态。 */
+let loadVersion = 0;
+onBeforeUnmount(() => { loadVersion += 1; });
 
 /**
  * 按当前统一分页与筛选状态加载业务表数据。成功加载不再提示“数据获取成功”，避免翻页、筛选时
@@ -168,25 +188,40 @@ const tableLoading = ref(false);
  * @returns {Promise<void>} 数据与总数更新完成，或错误通知显示后兑现。
  */
 const loadData = async (query) => {
+  const version = ++loadVersion;
   tableLoading.value = true;
   try {
-    const result = await findList(query);
+    const result = await findList(deepClone(query));
+    if (version !== loadVersion) return;
     const records = Array.isArray(result?.data) ? result.data : [];
     queryState.total = Number.isFinite(result?.count) ? result.count : 0;
-    tableData.value = records.sort((a, b) => {
-      if (a.rank || b.rank) {
-        return a.rank - b.rank;
-      }
-      return a.createdAt - b.createdAt;
-    });
+    const lastPage = Math.max(1, Math.ceil(queryState.total / queryState.pageSize));
+    if (queryState.pageNum > lastPage) {
+      queryState.pageNum = lastPage;
+      queryState.current = lastPage;
+      await loadData(queryState);
+      return;
+    }
+    tableData.value = records;
   } catch (error) {
+    if (version !== loadVersion) return;
     ElNotification.error({
       title: "数据加载失败",
       message: error.message || "请检查网络连接、筛选条件或当前账号权限后重试。",
     });
   } finally {
-    tableLoading.value = false;
+    if (version === loadVersion) tableLoading.value = false;
   }
+};
+
+/**
+ * 应用筛选并从第一页查询，避免旧页码导致匹配记录不可见。
+ * @returns {Promise<void>} 更新统一分页状态并加载数据；失败由 loadData 提示。
+ */
+const handleQuery = async () => {
+  queryState.pageNum = 1;
+  queryState.current = 1;
+  await loadData(queryState);
 };
 
 /**
@@ -214,40 +249,64 @@ const handleTableChange = async (pageNum, pageSize) => {
   await loadData(queryState);
 };
 
-/* 点击新增 */
+/** 打开新增弹窗；无参数，返回 void，仅更新本地表单状态。 */
 const handleInsert = () => {
   formModal.type = "add";
   formModal.show = true;
 };
 
-/* 点击删除 */
+/**
+ * 执行已由表格二次确认的删除，并刷新和校正页码；失败保留当前列表。
+ * @param {{objectId: string}} arg 必填，待删除的记录。
+ * @returns {Promise<void>} 防止重复删除；错误已由服务层 Capture 显示。
+ */
 const handleDelete = async (arg) => {
-  await removeById({ objectId: arg.objectId, className: props.className });
-  loadData(queryState);
+  if (deleting.value) return;
+  deleting.value = true;
+  try {
+    await removeById({ objectId: arg.objectId, className: props.className });
+    await loadData(queryState);
+  } catch {
+    // Capture 已显示失败原因，列表保持原样以便重试。
+  } finally {
+    deleting.value = false;
+  }
 };
 
-/* 点击ok按钮 */
+/**
+ * 保存校验后的新增或编辑数据，写入期间锁定弹窗并阻止重复请求。
+ * @param {Record<string, unknown>} arg 必填，CommonForm 校验通过的字段值。
+ * @returns {Promise<void>} 成功关闭弹窗并刷新列表；Capture 提示失败后保留输入。
+ */
 const handleOk = async (arg) => {
-  switch (formModal.type) {
-    case "add":
-      await InsertRow({
-        className: props.className,
-        params: arg,
-        fields,
-      });
-      break;
-    case "edit":
-      await UpdateById({
-        className: props.className,
-        params: Object.assign({}, { objectId: editState.objectId }, arg),
-        fields,
-      });
-      break;
-    default:
-      break;
+  if (saving.value) return;
+  saving.value = true;
+  try {
+    switch (formModal.type) {
+      case "add":
+        await InsertRow({
+          className: props.className,
+          params: arg,
+          fields,
+        });
+        break;
+      case "edit":
+        await UpdateById({
+          className: props.className,
+          params: Object.assign({}, { objectId: editState.objectId }, arg),
+          fields,
+        });
+        break;
+      default:
+        break;
+    }
+    formModal.show = false;
+    await loadData(queryState);
+  } catch {
+    // Capture 已通知用户，保留弹窗和输入，允许修正后重新提交。
+  } finally {
+    saving.value = false;
   }
-  formModal.show = false;
-  loadData(queryState);
 };
 
 /* 预览 */
@@ -255,14 +314,15 @@ const previewMap = reactive({
   show: false,
   data: {},
 });
+/** @param {object} args 必填，原始记录。 @returns {void} 深拷贝记录后打开预览，无接口副作用。 */
 const handlePreview = (args) => {
   previewMap.data = deepClone(args);
   previewMap.show = true;
 };
 
-/* 点击编辑 */
 const editState = reactive({});
-const handleEdit = async (arg) => {
+/** @param {object} arg 必填，原始记录。 @returns {void} 标准化 Pointer ID 并打开编辑表单，不修改原记录。 */
+const handleEdit = (arg) => {
   arg = deepClone(arg);
   formModal.type = "edit";
   Object.keys(fields).forEach((key) => {
@@ -276,7 +336,11 @@ const handleEdit = async (arg) => {
   formModal.show = true;
 };
 
-await loadFields(queryState);
+try {
+  await loadFields(queryState);
+} catch (error) {
+  ElNotification.error({ title: "字段加载失败", message: error.message || "请刷新页面后重试。" });
+}
 await loadData(queryState);
 
 /* 将组件内方法暴露出来，使其他组件可以访问 */

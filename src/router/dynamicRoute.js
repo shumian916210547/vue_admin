@@ -5,6 +5,11 @@ import { getCurrentAuthContext } from "@/service/parse-client";
 import { ensureSystemConfiguration } from "@/service/system-configuration.service";
 
 const STATIC_ROUTE_PATHS = new Set(chil_routes.map((route) => route.path));
+/** 只登记可用组件键名，异步上下文在导航时加载模块，避免探测组件时同步打包全部页面。 */
+const viewComponents = require.context("@/views", true, /\.vue$/, "lazy");
+const sharedComponents = require.context("@/components", true, /\.vue$/, "lazy");
+const viewComponentKeys = new Set(viewComponents.keys());
+const sharedComponentKeys = new Set(sharedComponents.keys());
 const ROUTE_PATH_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_/-]*$/;
 const COMPONENT_PATH_PATTERN = /^\/[A-Za-z0-9_./-]+$/;
 const REQUIRED_SYSTEM_ROUTE_PATHS = new Set(["module", "table", "organization", "member", "position", "online-member"]);
@@ -156,17 +161,15 @@ const resolvePageComponent = (pageComponent) => {
   const fallback = () => import("@/views/404");
   if (!isSafeComponentPath(pageComponent)) return fallback;
 
-  try {
-    require("@/views" + pageComponent);
-    return () => import("@/views" + pageComponent);
-  } catch {
-    try {
-      require("@/components" + pageComponent);
-      return () => import("@/components" + pageComponent);
-    } catch {
-      return fallback;
-    }
+  const basePath = pageComponent.replace(/\.vue$/, "");
+  const candidates = [`.${basePath}.vue`, `.${basePath}/index.vue`];
+  for (const key of candidates) {
+    if (viewComponentKeys.has(key)) return () => viewComponents(key);
   }
+  for (const key of candidates) {
+    if (sharedComponentKeys.has(key)) return () => sharedComponents(key);
+  }
+  return fallback;
 };
 
 /**

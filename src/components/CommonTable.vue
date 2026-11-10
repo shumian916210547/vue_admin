@@ -48,11 +48,17 @@
                     controls-position="right"
                     :placeholder="getFieldPlaceholder(fields[fieldName], fieldName)"
                   />
-                  <el-switch
+                  <el-select
                     v-else-if="getEditComponent(fields[fieldName]) === 'ElSwitch'"
                     v-model="where[fieldName]"
+                    class="common-table__filter-control"
                     size="small"
-                  />
+                    clearable
+                    :placeholder="getFieldPlaceholder(fields[fieldName], fieldName, true)"
+                  >
+                    <el-option label="是" :value="true" />
+                    <el-option label="否" :value="false" />
+                  </el-select>
                   <el-date-picker
                     v-else-if="getEditComponent(fields[fieldName]) === 'ElDatePicker'"
                     v-model="where[fieldName]"
@@ -213,6 +219,7 @@
     <CommonExport
       v-model="exportMap.show"
       :class-name="props.className"
+      :display-name="displayName"
       :table-columns="tableColumns"
       :fields="props.fields"
     />
@@ -220,7 +227,8 @@
 </template>
 
 <script setup>
-import { computed, reactive, ref, watch } from "vue";
+import { computed, reactive, ref } from "vue";
+import { ElNotification } from "element-plus";
 
 import { Mixins } from "@/mixins";
 import { findAll } from "@/service/base.service";
@@ -234,6 +242,7 @@ const props = defineProps({
     required: true,
     type: String,
   },
+  displayName: { type: String, default: "" },
   tableColumns: {
     type: Array,
     default: () => [],
@@ -281,7 +290,8 @@ const emit = defineEmits([
   "onAdd",
   "onPreview",
 ]);
-const where = reactive(props.queryVal);
+/** 筛选始终读取父组件的当前对象，重置为新对象后不会保留旧引用或双向 watch 递归。 */
+const where = computed(() => props.queryVal);
 const form = ref();
 const selectoptions = reactive({});
 const exportMap = reactive({ show: false });
@@ -342,24 +352,6 @@ const getOptionValue = (option, field) =>
  */
 const getRowClassName = () => "common-table__row";
 
-watch(
-  where,
-  (nextWhere) => {
-    emit("update:queryVal", Object.assign({}, props.queryVal, nextWhere));
-  },
-  { deep: true }
-);
-
-watch(
-  () => props.queryVal,
-  (nextWhere) => {
-    Object.keys(nextWhere || {}).forEach((key) => {
-      where[key] = nextWhere[key];
-    });
-  },
-  { deep: true }
-);
-
 /**
  * 保存用户拖动后的 Element Plus 表格列宽。
  * @param {number} newWidth 新列宽，单位为像素。
@@ -404,8 +396,8 @@ const handleCurrentChange = (page) => emitPageChange(page, pageSize.value);
  * @returns {void} 发出重置事件并清理 Element Plus 表单状态。
  */
 const handleReset = () => {
+  form.value?.clearValidate?.();
   emit("onQueryReset");
-  form.value?.resetFields?.();
 };
 
 /**
@@ -415,7 +407,11 @@ const handleReset = () => {
  */
 const loadSelectOptions = async (className) => {
   if (!className) return [];
-  selectoptions[className] = await findAll(className);
+  try {
+    selectoptions[className] = await findAll(className);
+  } catch (error) {
+    ElNotification.error({ title: "筛选选项加载失败", message: error.message || "请刷新页面后重试。" });
+  }
   return selectoptions[className];
 };
 
@@ -471,7 +467,7 @@ const showPagination = computed(() =>
 .common-table__filters {
   min-height: 64px;
   margin-bottom: var(--app-space);
-  padding: 12px 16px;
+  padding: var(--app-toolbar-padding);
   background: var(--app-surface);
   border: 1px solid var(--app-border-soft);
   border-radius: var(--app-radius);
@@ -546,24 +542,6 @@ const showPagination = computed(() =>
   padding: var(--app-space) 0 0;
 }
 
-@media (min-width: 992px) {
-  // 桌面端筛选字段和查询操作保持在同一工具栏行；字段过多时只滚动筛选字段区域，
-  // 查询、重置和导出按钮仍保持可见，避免操作按钮被挤到下一行。
-  .common-table__filter-row,
-  .common-table__query-area {
-    flex-wrap: nowrap;
-  }
-
-  .common-table__filter-fields {
-    overflow-x: auto;
-    flex-wrap: nowrap;
-  }
-
-  .common-table__filter-item {
-    flex: 0 0 auto;
-  }
-}
-
 @media (max-width: 991px) {
   .common-table__query-area,
   .common-table__filter-fields,
@@ -585,11 +563,22 @@ const showPagination = computed(() =>
   }
 
   .common-table__filter-control {
-    width: min(100%, 230px);
+    width: 100%;
   }
 
   .common-table__filter-item {
     width: 100%;
+    min-width: 0;
+    display: block;
+  }
+
+  .common-table__filter-item :deep(.el-form-item__label) {
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  .common-table__filter-item :deep(.el-form-item__content) {
+    min-width: 0;
   }
 
   .common-table__toolbar-actions,

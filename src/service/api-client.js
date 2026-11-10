@@ -99,13 +99,17 @@ api.interceptors.response.use(
     if (shouldRecover) {
       requestConfig._authRetry = true;
       return recoverSession()
-        .then(() => api.request(requestConfig))
-        .catch((recoveryError) => {
-          dispatchAuthExpired();
-          return Promise.reject(normalizeApiError(recoveryError));
-        });
+        .then(
+          () => api.request(requestConfig),
+          (recoveryError) => {
+            // 仅明确的未认证响应证明会话失效；网络或恢复服务故障允许用户重试。
+            if (normalizeApiError(recoveryError).status === 401) dispatchAuthExpired();
+            return Promise.reject(normalizeApiError(recoveryError));
+          }
+        );
     }
 
+    if (error?.response?.status === 401 && requestConfig?._authRetry) dispatchAuthExpired();
     return Promise.reject(normalizeApiError(error));
   }
 );

@@ -1,7 +1,7 @@
 <template>
   <el-dialog
     v-model="visible"
-    :title="`${className}导出`"
+    :title="`${displayName || className}导出`"
     width="min(100%, 1200px)"
     top="5vh"
     destroy-on-close
@@ -36,7 +36,7 @@
     </div>
     <template #footer>
       <el-button size="small" @click="handleCancel">取消</el-button>
-      <el-button size="small" type="primary" :loading="exporting" @click="handleOk">确认</el-button>
+      <el-button size="small" type="primary" :disabled="loading" :loading="exporting" @click="handleOk">确认</el-button>
     </template>
   </el-dialog>
 </template>
@@ -57,6 +57,7 @@ const props = defineProps({
     required: true,
     type: String,
   },
+  displayName: { type: String, default: "" },
   tableColumns: {
     type: Array,
     default: () => [],
@@ -80,6 +81,7 @@ const exporting = ref(false);
 const dataList = ref([]);
 const selectedRows = ref([]);
 const tableRef = ref();
+let loadVersion = 0;
 const tableHeight = Math.max(240, Math.min(window.innerHeight * 0.65, 680));
 const exportColumns = computed(() =>
   props.tableColumns.filter((column) => !["operation", "status"].includes(column.key))
@@ -104,6 +106,11 @@ watch(
  * @returns {void} 发出 update:modelValue 事件。
  */
 watch(visible, (nextVisible) => {
+  if (!nextVisible) {
+    loadVersion += 1;
+    selectedRows.value = [];
+    tableRef.value?.clearSelection?.();
+  }
   if (nextVisible !== props.modelValue) emit("update:modelValue", nextVisible);
 });
 
@@ -124,18 +131,24 @@ const handleCancel = () => {
  */
 const loadData = async (className) => {
   if (!className) return;
+  const version = ++loadVersion;
+  selectedRows.value = [];
+  tableRef.value?.clearSelection?.();
+  dataList.value = [];
   loading.value = true;
   try {
     const result = await findAll(className);
+    if (version !== loadVersion) return;
     dataList.value = Array.isArray(result) ? [...result] : [];
   } catch {
+    if (version !== loadVersion) return;
     dataList.value = [];
     ElNotification.error({
       title: "导出数据加载失败",
       message: "请检查网络连接或权限后重试。",
     });
   } finally {
-    loading.value = false;
+    if (version === loadVersion) loading.value = false;
   }
 };
 
