@@ -40,7 +40,7 @@
 
 | 分类 | 技术 |
 | --- | --- |
-| 框架 | Vue 3、Vue Router 4、Vuex 4、Vue CLI 5 |
+| 框架 | Vue 3、Vue Router 4、Vuex 4、Vite 8 |
 | UI | Element Plus、Sass |
 | 网络 | Axios、同源 `/api` BFF |
 | 地图 | 高德地图 JavaScript API |
@@ -51,7 +51,7 @@
 
 ### 环境要求
 
-- Node.js 20+
+- Node.js 20.19+（20.x）或 22.12+
 - 已运行的 `admin_server`（默认 `http://localhost:3000`）
 - 可选：高德地图 Web JS API Key；天气功能默认使用公开无密钥服务，可按企业网络策略更换。
 
@@ -61,7 +61,7 @@ npm ci
 npm run serve
 ```
 
-开发服务器监听所有网络接口，默认端口为 `4200`；本机可通过 `http://localhost:4200` 访问，局域网设备可通过 `http://<本机局域网IP>:4200` 访问。`/api` 会代理到 `http://localhost:3000`。通过局域网地址访问时，请同步将后端 `admin_server/.env` 的 `PUBLIC_ORIGIN` 和 `CORS_ORIGINS` 设置为实际前端地址，并重启后端；如无法连接，还需检查 Windows 防火墙是否允许 TCP `4200`。浏览器只应知道 `VUE_APP_API_BASE=/api`；不要在 `.env.local` 或 `public/config.js` 写入数据库 URI、Parse Master Key、JWT 密钥等服务端机密。
+开发服务器默认仅在 `http://localhost:4200` 监听，端口占用时直接报错。在可信局域网联调可用 `npm run serve -- --host <本机私网IP>`。`/api` 会代理到 `http://localhost:3000`。通过局域网地址访问时，请同步将后端 `admin_server/.env` 的 `PUBLIC_ORIGIN` 和 `CORS_ORIGINS` 设置为实际前端地址，并重启后端；如无法连接，还需检查 Windows 防火墙是否允许 TCP `4200`。浏览器只应知道 `VUE_APP_API_BASE=/api`；不要在 `.env.local` 或 `public/config.js` 写入数据库 URI、Parse Master Key、JWT 密钥等服务端机密。
 
 ```powershell
 npm run build
@@ -114,7 +114,9 @@ vue_admin/
 ```powershell
 npm run security:check
 npm run build
+npm run test:toolchain
 npm run audit:prod
+npm audit
 ```
 
 ## 文档

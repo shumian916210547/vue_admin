@@ -1,7 +1,7 @@
 "use strict";
 
 // A dependency-free production server for the compiled SPA. This file is
-// copied to dist/ by Vue CLI, so it can be run with `node dist/app.js`.
+// copied to dist/ by Vite, so it can be run with `node dist/app.js`.
 const fs = require("fs");
 const http = require("http");
 const path = require("path");
