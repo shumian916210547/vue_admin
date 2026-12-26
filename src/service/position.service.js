@@ -33,3 +33,13 @@ export const updatePosition = (positionId, payload) =>
  */
 export const deletePosition = (positionId) =>
   request({ method: "delete", url: `/positions/${encodeURIComponent(positionId)}` });
+
+/**
+ * 管理员只读预览岗位授权差异和关联成员，不提交任何岗位修改。
+ * @param {string} positionId 当前企业普通岗位 ID。
+ * @param {{page:number,name:string,pagePermissions:object[]}} data 打开预览时的完整草稿和成员页码。
+ * @param {AbortSignal} signal 关闭时中止读取。
+ * @returns {Promise<object>} BFF 返回的差异与成员分页。鉴权、校验或请求失败时抛出统一错误。
+ */
+export const previewPosition = (positionId, data, signal) =>
+  request({ method: "post", url: `/positions/${encodeURIComponent(positionId)}/preview`, data, signal });

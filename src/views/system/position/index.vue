@@ -83,7 +83,10 @@
     <el-dialog
       v-model="positionModal.visible"
       :title="positionModal.mode === 'create' ? '新增岗位' : '编辑岗位权限'"
-      :width="920"
+      width="min(920px, 94vw)"
+      :close-on-click-modal="!positionModal.submitting"
+      :close-on-press-escape="!positionModal.submitting"
+      :show-close="!positionModal.submitting"
       @close="closePositionModal"
     >
       <el-form size="small" ref="positionFormRef" :model="positionForm" :rules="positionRules" label-position="top">
@@ -103,20 +106,21 @@
           <div v-else class="position-page__permission-tree app-scrollbar">
             <el-tree
               :key="`${positionModal.mode}-${positionModal.visible}`"
-              show-checkbox
-              check-strictly
               default-expand-all
               node-key="key"
               :data="permissionTreeData"
-              :default-checked-keys="permissionTreeCheckedKeys.checked"
               :props="{ label: 'title', children: 'children' }"
-              @check="handlePermissionTreeCheck"
             >
               <template #default="{ data }">
                 <div
                   class="position-page__tree-title"
                   :class="`position-page__tree-title--${data.nodeType}`"
                 >
+                  <el-checkbox
+                    v-if="data.nodeType !== 'module'" :aria-label="data.title"
+                    :model-value="permissionTreeCheckedKeys.has(data.key)" :disabled="Boolean(data.disabled)"
+                    @click.stop @change="handlePermissionTreeCheck(data, $event)"
+                  />
                   <strong v-if="data.nodeType === 'module'">{{ data.title }}</strong>
                   <template v-else-if="data.nodeType === 'page'">
                     <strong>{{ data.title }}</strong>
@@ -132,10 +136,17 @@
         </section>
       </el-form>
       <template #footer>
-        <el-button size="small" @click="closePositionModal">取消</el-button>
+        <el-button size="small" :disabled="positionModal.submitting" @click="closePositionModal">取消</el-button>
+        <el-button
+          v-if="positionModal.mode === 'edit'" size="small" :disabled="positionModal.submitting" @click="showPreview"
+        >预览变更</el-button>
         <el-button size="small" type="primary" :loading="positionModal.submitting" @click="submitPosition">保存</el-button>
       </template>
     </el-dialog>
+    <PositionPreview
+      v-if="previewDraft" :position-id="positionForm.objectId" :draft="previewDraft"
+      :labels="buttonPermissionLabels" @close="previewDraft = null"
+    />
   </section>
 </template>
 
@@ -144,6 +155,7 @@ import { CircleCheck, Plus, Refresh } from "@element-plus/icons-vue";
 import { computed, onMounted, reactive, ref } from "vue";
 import { ElNotification } from "element-plus";
 
+import PositionPreview from "@/components/PositionPreview.vue";
 import { Mixins } from "@/mixins";
 import {
   createPosition,
@@ -172,6 +184,10 @@ const buttonPermissionLabels = {
   "permission:removeField": "删除字段",
   "permission:forceLogout": "强制下线",
   "permission:freeze": "冻结账号",
+  "permission:import": "导入",
+  "permission:export": "导出",
+  "permission:share": "分享",
+  "permission:history": "查看历史",
 };
 const loading = ref(false);
 const loadError = ref("");
@@ -229,7 +245,6 @@ const permissionTreeData = computed(() => {
       key: groupKey,
       title: groupName,
       nodeType: "module",
-      disabled: true,
       children: [],
     };
     group.children.push({
@@ -254,7 +269,7 @@ const permissionTreeData = computed(() => {
 });
 /**
  * 计算权限树的受控勾选状态；模块只用于分组，页面和按钮节点独立勾选。
- * @returns {{checked: string[], halfChecked: string[]}} Element Plus Tree 的受控勾选对象。
+ * @returns {Set<string>} 已选择的页面及按钮键。模块只提供分组，不禁用后代控件。
  */
 const permissionTreeCheckedKeys = computed(() => {
   const checked = [];
@@ -266,7 +281,7 @@ const permissionTreeCheckedKeys = computed(() => {
       if (availablePermissions.has(permission)) checked.push(getPermissionTreeKey(page.routeId, permission));
     }
   }
-  return { checked, halfChecked: [] };
+  return new Set(checked);
 });
 const selectedPageCount = computed(() => positionForm.pages.filter((page) => page.enabled).length);
 
@@ -401,14 +416,12 @@ const handlePagePermissionChange = (page) => {
 /**
  * 处理权限树的页面或按钮勾选事件；页面节点控制访问开关，按钮节点只修改当前页面的权限 Code。
  * @param {Record<string, unknown>} data Tree 当前被操作的节点数据。
- * @param {{checkedKeys?: string[]}} info Tree 勾选事件信息，包含当前受控勾选 key 数组。
+ * @param {boolean} checked 用户选择的新状态，禁用的权限无法修改。
  * @returns {void} 更新岗位表单中的页面启用状态和按钮权限，不直接发起接口请求。
  */
-const handlePermissionTreeCheck = (data, info) => {
+const handlePermissionTreeCheck = (data, checked) => {
   const node = data || {};
-  const nodeKey = node.key;
-  const checkedList = Array.isArray(info?.checkedKeys) ? info.checkedKeys : [];
-  const checked = checkedList.includes(nodeKey);
+  if (node.disabled || typeof checked !== "boolean") return;
   const page = positionForm.pages.find((item) => item.routeId === node.routeId);
 
   if (!page || node.nodeType === "module") return;
@@ -443,14 +456,26 @@ const selectedPagePermissions = () =>
       };
     });
 
+const previewDraft = ref(null);
+
+/**
+ * 冻结当前草稿中的页面、按钮及名称，翻页不读新编辑内容，关闭预览保留原表单。
+ * @returns {void} 仅打开只读预览，不调用岗位保存接口。
+ */
+function showPreview() {
+  if (positionModal.mode !== "edit" || positionModal.submitting) return;
+  previewDraft.value = { name: positionForm.name, pagePermissions: selectedPagePermissions() };
+}
+
 /**
  * 提交岗位新增或编辑。BFF 会二次验证租户、页面归属与所有按钮权限代码。
  * @returns {Promise<void>} 保存成功后刷新岗位列表并关闭弹窗；失败时保留表单供修正。
  */
 const submitPosition = async () => {
+  if (positionModal.submitting || previewDraft.value) return;
   try {
-    await positionFormRef.value?.validate?.();
     positionModal.submitting = true;
+    await positionFormRef.value?.validate?.();
     const payload = {
       name: positionForm.name,
       pagePermissions: selectedPagePermissions(),
@@ -473,6 +498,7 @@ const submitPosition = async () => {
  * @returns {void} 隐藏弹窗并清除临时权限草稿。
  */
 const closePositionModal = () => {
+  previewDraft.value = null;
   positionModal.visible = false;
   resetPositionForm();
 };
