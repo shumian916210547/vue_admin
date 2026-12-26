@@ -33,7 +33,7 @@
     "@amap/amap-jsapi-loader": "^1.0.1",
     "@element-plus/icons-vue": "^2.3.2",
     "@vueuse/core": "^10.2.1",
-    "axios": "^1.19.0",
+    "axios": "^1.23.0",
     "core-js": "^3.50.0",
     "element-plus": "^2.14.4",
     "hls.js": "^1.7.3",
@@ -61,7 +61,7 @@
     "serve": "vue-cli-service serve --port 4200",
     "build": "vue-cli-service build",
     "security:check": "node scripts/security-check.js",
-    "test:regression": "node scripts/regression-check.js",
+    "test:regression": "node scripts/regression-check.js && node scripts/health-regression-check.js",
     "audit:prod": "npm audit --omit=dev --audit-level=high"
   },
   "overrides": {
