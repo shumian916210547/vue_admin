@@ -40,6 +40,14 @@
                       :value="getOptionValue(option, fields[fieldName])"
                     />
                   </el-select>
+                  <div
+                    v-else-if="getEditComponent(fields[fieldName]) === 'ElInputNumber' && Array.isArray(where[fieldName])"
+                    class="common-table__range"
+                  >
+                    <el-input-number v-model="where[fieldName][0]" :controls="false" :aria-label="`${fields[fieldName].chineseName}最小值`" placeholder="最小值" />
+                    <span>至</span>
+                    <el-input-number v-model="where[fieldName][1]" :controls="false" :aria-label="`${fields[fieldName].chineseName}最大值`" placeholder="最大值" />
+                  </div>
                   <el-input-number
                     v-else-if="getEditComponent(fields[fieldName]) === 'ElInputNumber'"
                     v-model="where[fieldName]"
@@ -86,15 +94,33 @@
                     clearable
                     :placeholder="getFieldPlaceholder(fields[fieldName], fieldName)"
                   />
+                  <el-checkbox
+                    v-if="fields[fieldName].type === 'Number' && getEditComponent(fields[fieldName]) === 'ElInputNumber'"
+                    class="common-table__mode" :model-value="Array.isArray(where[fieldName])"
+                    @change="switchRange(fieldName, $event)"
+                  >区间</el-checkbox>
+                  <el-checkbox
+                    v-if="fields[fieldName].type === 'String' && getEditComponent(fields[fieldName]) === 'ElInput'"
+                    v-model="exact[fieldName]" class="common-table__mode"
+                  >精确匹配</el-checkbox>
                 </el-form-item>
               </template>
             </div>
             <div class="common-table__toolbar-actions">
+              <el-select
+                v-if="sortColumns.length" v-model="order" clearable aria-label="列表排序" placeholder="默认排序"
+                class="common-table__order" v-permission="['permission:query', permissions]"
+              >
+                <template v-for="column in sortColumns" :key="column.key">
+                  <el-option :label="`${column.title}升序`" :value="`${column.key}:asc`" />
+                  <el-option :label="`${column.title}降序`" :value="`${column.key}:desc`" />
+                </template>
+              </el-select>
               <el-button
                 size="small"
                 type="primary"
                 v-permission="['permission:query', permissions]"
-                @click="emit('onQuery')"
+                @click="submitQuery"
               >
                 查询
               </el-button>
@@ -222,6 +248,7 @@
       :display-name="displayName"
       :table-columns="tableColumns"
       :page-rows="tableData"
+      :applied-query="appliedQuery"
       :fields="props.fields"
     />
   </section>
@@ -259,6 +286,7 @@ const props = defineProps({
     type: Object,
     default: () => ({}),
   },
+  appliedQuery: { type: Object, default: null },
   queryVal: {
     type: Object,
     default: () => ({}),
@@ -295,6 +323,33 @@ const emit = defineEmits([
 /** 筛选始终读取父组件的当前对象，重置为新对象后不会保留旧引用或双向 watch 递归。 */
 const where = computed(() => props.queryVal);
 const form = ref();
+const exact = ref(Object.create(null));
+const order = ref("");
+/** 仅提供表格中可见的标量列，实际类型和授权由 BFF 再验证。 */
+const sortColumns = computed(() => props.tableColumns.filter(({ key }) =>
+  /^[A-Za-z][A-Za-z0-9_]*$/.test(key) &&
+  !["company", "password", "sessionToken", "authData", "ACL", "constructor", "prototype"].includes(key) &&
+  ["String", "Number", "Boolean", "Date"].includes(props.fields[key]?.type)
+));
+
+/**
+ * 切换单值与区间，丢弃旧格式数据，空边界表示该侧无限制。
+ * @param {string} field 已配置可筛选的数字字段。
+ * @param {boolean} enabled 是否启用闭区间。
+ * @returns {void} 只改变正在编辑的表单。
+ */
+function switchRange(field, enabled) {
+  where.value[field] = enabled ? [null, null] : null;
+}
+
+/**
+ * 把匹配模式和排序交给父页与筛选表单一起提交。
+ * @returns {void} 发出查询事件，不直接读取业务数据。
+ */
+function submitQuery() {
+  const [field, direction] = (order.value || "").split(":");
+  emit("onQuery", { exact: exact.value, sort: field ? { field, direction } : undefined });
+}
 const selectoptions = reactive(Object.create(null));
 const exportMap = reactive({ show: false });
 const hasExportColumns = computed(() => getExportColumns(props.tableColumns, props.fields).length > 0);
@@ -400,6 +455,8 @@ const handleCurrentChange = (page) => emitPageChange(page, pageSize.value);
  */
 const handleReset = () => {
   form.value?.clearValidate?.();
+  exact.value = Object.create(null);
+  order.value = "";
   emit("onQueryReset");
 };
 
@@ -518,6 +575,16 @@ const showPagination = computed(() =>
   width: 220px;
 }
 
+.common-table__mode { margin-left: 8px; }
+.common-table__range {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  width: min(240px, 100%);
+  gap: 6px;
+  .el-input-number { width: 100%; min-width: 0; }
+}
+.common-table__order { width: 136px; }
 .common-table__toolbar-actions {
   gap: 8px;
   justify-content: flex-end;

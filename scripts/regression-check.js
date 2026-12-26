@@ -81,6 +81,7 @@ async function main() {
 
   const requests = [];
   let failQuery = false;
+  let acknowledgeSort = true;
   let paginationError = "";
   /** @param {object} options 必填，API 请求。 @returns {Promise<object>} 内存分页或保存结果；模拟错误时拒绝。 */
   async function request(options) {
@@ -93,7 +94,7 @@ async function main() {
     if (paginationError === "changed" && skip > 0) return { data, count: 1204 };
     if (paginationError === "duplicate" && skip > 0) data[0].objectId = "row-0";
     if (paginationError === "invalid-id") delete data[0].objectId;
-    return { data, count: paginationError === "invalid-count" ? null : 1203 };
+    return { data, count: paginationError === "invalid-count" ? null : 1203, sort: acknowledgeSort ? options.data.sort : undefined };
   }
   const noOp = () => {};
   const mocks = {
@@ -210,6 +211,38 @@ async function main() {
   assert(!requests[0].data.filters.some((item) => item.field === "tags"));
   assert.deepEqual(requests[0].data.filters.filter((item) => item.field === "at").map((item) => item.operator),
     ["greaterThanOrEqualTo", "lessThanOrEqualTo"]);
+  const advanced = {
+    className: "RegressionRecord", pageNum: 2, pageSize: 10, where: { amount: [-0.25, 0], title: "示例" },
+    exact: { title: true }, sort: { field: "amount", direction: "asc" },
+    filterFilds: { amount: { type: "Number" }, title: { type: "String" } },
+  };
+  await service.findList(advanced);
+  const submitted = requests.at(-1).data;
+  assert.deepEqual(submitted.sort, advanced.sort);
+  assert.equal(submitted.descending, undefined);
+  assert.deepEqual(submitted.filters.filter((item) => item.field !== "company"), [
+    { field: "amount", operator: "greaterThanOrEqualTo", value: -0.25 },
+    { field: "amount", operator: "lessThanOrEqualTo", value: 0 },
+    { field: "title", operator: "equalTo", value: "示例" },
+  ]);
+  const matches = await service.findMatching(advanced);
+  assert.equal(matches.length, 1203);
+  assert.deepEqual(requests.slice(-3).map((item) => item.data.skip), [0, 500, 1000]);
+  for (const { data } of requests.slice(-3)) {
+    assert.deepEqual(data.filters, submitted.filters);
+    assert.deepEqual(data.sort, submitted.sort);
+  }
+  await service.findList({ ...advanced, where: { amount: [null, 0] } });
+  assert.deepEqual(requests.at(-1).data.filters.filter((item) => item.field === "amount"),
+    [{ field: "amount", operator: "lessThanOrEqualTo", value: 0 }]);
+  const previous = requests.length;
+  await assert.rejects(service.findList({ ...advanced, where: { amount: [1, 0] } }), /最小值/);
+  await assert.rejects(service.findMatching({ ...advanced, where: { amount: [0, Infinity] } }), /有效/);
+  assert.equal(requests.length, previous);
+  acknowledgeSort = false;
+  await assert.rejects(service.findMatching(advanced), /未确认排序/);
+  acknowledgeSort = true;
+  console.log("PASS 数值范围、文本精确、跨页匹配导出一致，逆序或服务端未确认排序不导出");
   failQuery = true;
   await assert.rejects(service.findList({ className: "RegressionRecord" }), /模拟网络失败/);
   await assert.rejects(service.findAll("RegressionRecord"), /模拟网络失败/);
