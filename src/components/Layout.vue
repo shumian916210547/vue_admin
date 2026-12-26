@@ -729,5 +729,5 @@ onUnmounted(() => {
 </script>
 
 <style lang="scss">
-@import "@/assets/scss/Layout.scss";
+@use "@/assets/scss/Layout.scss";
 </style>
