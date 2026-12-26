@@ -52,6 +52,15 @@ export const findAll = async (
   table.limit(500);
   table.descending("createdAt,objectId");
   table.includeAll();
+  return collectPages(table);
+};
+
+/**
+ * 对全量和已筛选的导出复用相同的分页完整性检查，拒绝无 ID、重复行或总数变化。
+ * @param {Parse.Query} table 已构造筛选与稳定排序的查询，服务端负责重新授权每一页。
+ * @returns {Promise<object[]>} 连续读取 500 行一页，失败抛错且不返回部分结果。
+ */
+const collectPages = async (table) => {
   const records = [];
   const seen = new Set();
   let offset = 0;
@@ -84,16 +93,14 @@ export const findAll = async (
 };
 
 /**
- * 使用统一分页状态查询列表；空数组不筛选，日期区间转为包含上下界的 Date 条件。
- * @param {{className: string, pageSize?: number, pageNum?: number, where?: object, filterFilds?: object}} query 必填，分页及 Schema 筛选状态。
- * @param {Record<string, unknown>} [where={}] 可选，附加筛选条件。
- * @returns {Promise<FindList>} 当前页与总数；保持 BFF 排序。
- * @throws {Error} 网络、权限或无效日期错误向页面抛出，由页面统一反馈并保留旧数据。
+ * 把已提交的页面条件转换为列表和跨页导出共用的查询，保持布尔值和零值。
+ * @param {{className:string,where?:object,filterFilds?:object,exact?:object,sort?:object}} query 必填，包含字段类型、精确匹配开关与排序。
+ * @param {object} [where] 额外筛选条件，不作为授权依据。
+ * @returns {Parse.Query} 未发送的查询，日期或数字无效时抛错。
  */
-export const findList = async (query, where = {}) => {
-  const { className, pageSize, pageNum } = query;
+const buildListQuery = (query, where = {}) => {
+  const { className } = query;
   const filters = Object.assign({}, where, query.where);
-  if (!className) return new FindList();
   const table = new Parse.Query(className == "_User" ? Parse.User : className);
   if (
     className != "ElementIcon" &&
@@ -105,7 +112,17 @@ export const findList = async (query, where = {}) => {
   Object.keys(filters).forEach((key) => {
     if (hasFilterValue(filters[key])) {
       const field = query.filterFilds?.[key];
-      if (field?.type === "Date") {
+      if (field?.type === "Number" && Array.isArray(filters[key])) {
+        const [low, high] = filters[key];
+        if (filters[key].length !== 2 || [low, high].some((value) => hasFilterValue(value) && !Number.isFinite(value))) {
+          throw new Error("请输入有效的数值范围。");
+        }
+        if (hasFilterValue(low) && hasFilterValue(high) && low > high) throw new Error("最小值不能大于最大值。");
+        if (hasFilterValue(low)) table.greaterThanOrEqualTo(key, low);
+        if (hasFilterValue(high)) table.lessThanOrEqualTo(key, high);
+      } else if (field?.type === "String" && query.exact?.[key] === true) {
+        table.equalTo(key, filters[key]);
+      } else if (field?.type === "Date") {
         const value = filters[key];
         if (Array.isArray(value)) {
           if (value.length !== 2 || value.some((item) => !hasFilterValue(item))) return;
@@ -121,10 +138,35 @@ export const findList = async (query, where = {}) => {
       }
     }
   });
+  if (query.sort) table.orderBy(query.sort);
+  else table.descending("createdAt,objectId");
+  table.includeAll();
+  return table;
+};
+
+/**
+ * 导出最近一次成功查询的全部匹配行，重新向 BFF 申请授权，禁止丢失条件后回退至全量。
+ * @param {object} query 必填，已提交的列表快照，不读取编辑中表单。
+ * @returns {Promise<object[]>} 稳定排序的匹配记录，服务端或分页异常时抛错。
+ */
+export const findMatching = async (query) => {
+  if (!query?.className) throw new Error("请先完成列表查询。");
+  return collectPages(buildListQuery(query).limit(500));
+};
+
+/**
+ * 使用统一分页状态查询列表；空数组不筛选，日期区间转为包含上下界的 Date 条件。
+ * @param {{className: string, pageSize?: number, pageNum?: number, where?: object, filterFilds?: object, exact?: object, sort?: object}} query 必填，分页及 Schema 筛选状态。
+ * @param {Record<string, unknown>} [where={}] 可选，附加筛选条件。
+ * @returns {Promise<FindList>} 当前页与总数；保持 BFF 排序。
+ * @throws {Error} 网络、权限或无效日期错误向页面抛出，由页面统一反馈并保留旧数据。
+ */
+export const findList = async (query, where = {}) => {
+  const { className, pageSize, pageNum } = query;
+  if (!className) return new FindList();
+  const table = buildListQuery(query, where);
   table.limit(pageSize || 200);
   table.skip((pageSize || 200) * (pageNum ? pageNum - 1 : 0));
-  table.descending("createdAt,objectId");
-  table.includeAll();
   const { data, count } = await table.findWithCount();
   return new FindList(data.map((item) => item.toJSON()), count);
 };

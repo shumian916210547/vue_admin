@@ -1,6 +1,7 @@
 <template>
   <CommonTable
-    v-model:queryVal="queryState.where"
+    v-model:queryVal="draft"
+    :applied-query="appliedQuery"
     :className="className"
     :displayName="displayName"
     :tableColumns="tableColumns"
@@ -91,6 +92,9 @@ const props = defineProps({
 const { getFilterField } = Mixins();
 const fields = reactive({});
 const displayName = ref(props.className);
+/** 编辑中的表单与最近成功的查询分开保存，翻页、写入后刷新和导出不采纳未提交内容。 */
+const draft = ref({});
+const appliedQuery = ref(null);
 const queryState = reactive({
   pageSize: 10,
   pageNum: 1,
@@ -191,10 +195,12 @@ const loadData = async (query) => {
   const version = ++loadVersion;
   tableLoading.value = true;
   try {
-    const result = await findList(deepClone(query));
+    const submitted = deepClone(query);
+    const result = await findList(submitted);
     if (version !== loadVersion) return;
     const records = Array.isArray(result?.data) ? result.data : [];
     queryState.total = Number.isFinite(result?.count) ? result.count : 0;
+    submitted.total = queryState.total;
     const lastPage = Math.max(1, Math.ceil(queryState.total / queryState.pageSize));
     if (queryState.pageNum > lastPage) {
       queryState.pageNum = lastPage;
@@ -202,9 +208,17 @@ const loadData = async (query) => {
       await loadData(queryState);
       return;
     }
+    appliedQuery.value = submitted;
     tableData.value = records;
   } catch (error) {
     if (version !== loadVersion) return;
+    if (appliedQuery.value) {
+      const last = deepClone(appliedQuery.value);
+      Object.assign(queryState, {
+        where: last.where, exact: last.exact, sort: last.sort, total: last.total,
+        pageNum: last.pageNum, current: last.current, pageSize: last.pageSize,
+      });
+    }
     ElNotification.error({
       title: "数据加载失败",
       message: error.message || "请检查网络连接、筛选条件或当前账号权限后重试。",
@@ -216,9 +230,13 @@ const loadData = async (query) => {
 
 /**
  * 应用筛选并从第一页查询，避免旧页码导致匹配记录不可见。
- * @returns {Promise<void>} 更新统一分页状态并加载数据；失败由 loadData 提示。
+ * @param {{exact?:object,sort?:object}} [options] 文本精确匹配选项和排序，默认包含匹配及创建时间倒序。
+ * @returns {Promise<void>} 更新统一分页状态并加载数据，失败由 loadData 提示。
  */
-const handleQuery = async () => {
+const handleQuery = async (options = {}) => {
+  queryState.where = deepClone(draft.value);
+  queryState.exact = deepClone(options.exact || {});
+  queryState.sort = options.sort ? { ...options.sort } : undefined;
   queryState.pageNum = 1;
   queryState.current = 1;
   await loadData(queryState);
@@ -229,10 +247,8 @@ const handleQuery = async () => {
  * @returns {Promise<void>} 查询状态重置并完成数据刷新后兑现。
  */
 const handleReset = async () => {
-  queryState.where = {};
-  queryState.pageNum = 1;
-  queryState.current = 1;
-  await loadData(queryState);
+  draft.value = {};
+  await handleQuery();
 };
 
 /**

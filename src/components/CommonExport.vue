@@ -9,6 +9,7 @@
     <div class="common-export__controls">
       <el-radio-group v-model="exportScope" aria-label="CSV 导出范围" size="small" @change="changeScope">
         <el-radio-button value="page">当前显示页</el-radio-button>
+        <el-radio-button v-if="appliedQuery" value="matching">本次查询全部页</el-radio-button>
         <el-radio-button value="all">全部授权记录</el-radio-button>
       </el-radio-group>
       <div class="common-export__count" aria-live="polite">
@@ -62,7 +63,7 @@
 import { ElNotification } from "element-plus";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 
-import { findAll } from "@/service/base.service";
+import { findAll, findMatching } from "@/service/base.service";
 import { CsvSheet } from "@/utils/csv";
 import { getExportColumns, selectExportColumns, generateExportData, loadExportRows, selectExportRows } from "@/utils/exportColumns";
 
@@ -80,6 +81,7 @@ const props = defineProps({
     default: () => [],
     required: true,
   },
+  appliedQuery: { type: Object, default: null },
   pageRows: { type: Array, default: () => [] },
   fields: {
     required: true,
@@ -123,7 +125,7 @@ const handleCancel = () => {
 };
 
 /**
- * 加载当前显示页或用户主动选择的全部授权记录，切换范围时使旧请求及选择失效。
+ * 加载当前页、最近成功查询的全部页或用户主动选择的全部授权记录，切换范围时使旧请求及选择失效。
  * @param {string} className 当前动态页面绑定的 Parse 类名；为空时跳过请求。
  * @returns {Promise<void>} 查询成功后替换 dataList；请求失败时显示通知。
  */
@@ -136,7 +138,9 @@ const loadData = async (className) => {
   loadFailed.value = false;
   loading.value = true;
   try {
-    const result = await loadExportRows(exportScope.value, props.pageRows, () => findAll(className));
+    const result = exportScope.value === "matching"
+      ? await findMatching(props.appliedQuery)
+      : await loadExportRows(exportScope.value, props.pageRows, () => findAll(className));
     if (version !== loadVersion) return;
     dataList.value = Array.isArray(result) ? [...result] : [];
   } catch (error) {

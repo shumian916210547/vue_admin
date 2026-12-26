@@ -196,9 +196,9 @@ class Query {
   }
 
   /**
-   * 添加日期区间的包含下界条件，不在浏览器替代后端 Schema 与权限校验。
-   * @param {string} field 必填，Date 类型字段名。
-   * @param {Date} value 必填，区间开始时间。
+   * 添加日期或数值区间的包含下界条件，不在浏览器替代后端 Schema 与权限校验。
+   * @param {string} field 必填，Date 或 Number 字段名。
+   * @param {Date|number} value 必填，区间下界。
    * @returns {Query} 当前查询对象；仅更新查询条件。
    */
   greaterThanOrEqualTo(field, value) {
@@ -207,9 +207,9 @@ class Query {
   }
 
   /**
-   * 添加日期区间的包含上界条件。
-   * @param {string} field 必填，Date 类型字段名。
-   * @param {Date} value 必填，区间结束时间。
+   * 添加日期或数值区间的包含上界条件。
+   * @param {string} field 必填，Date 或 Number 字段名。
+   * @param {Date|number} value 必填，区间上界。
    * @returns {Query} 当前查询对象；仅更新查询条件。
    */
   lessThanOrEqualTo(field, value) {
@@ -224,6 +224,16 @@ class Query {
 
   contains(field, value) {
     this.filters.push({ field, operator: "contains", value });
+    return this;
+  }
+
+  /**
+   * 选择用户指定的稳定排序，BFF 会根据真实 Schema 再次校验。
+   * @param {{field:string,direction:"asc"|"desc"}} sort 已选字段与方向。
+   * @returns {Query} 当前实例，只改变下次读取的参数。
+   */
+  orderBy(sort) {
+    this.sort = { field: sort.field, direction: sort.direction };
     return this;
   }
 
@@ -257,8 +267,13 @@ class Query {
     return this;
   }
 
+  /**
+   * 读取当前授权范围的数据。旧服务未确认排序时显式报错，避免错误排序的导出。
+   * @param {{limit?:number,skip?:number}} [overrides] 可选的单次分页覆盖值。
+   * @returns {Promise<object>} BFF 数据与总数，网络、权限或排序不一致时拒绝。
+   */
   async _execute(overrides = {}) {
-    return request({
+    const response = await request({
       method: "post",
       url: "/data/query",
       data: {
@@ -268,10 +283,15 @@ class Query {
         include: this.includePaths,
         select: this.selectedFields,
         descending: this.descendingField,
+        sort: this.sort,
         limit: overrides.limit ?? this.limitValue,
         skip: overrides.skip ?? this.skipValue,
       },
     });
+    if (this.sort && (response.sort?.field !== this.sort.field || response.sort?.direction !== this.sort.direction)) {
+      throw new Error("服务端未确认排序，请升级服务端或使用默认排序。");
+    }
+    return response;
   }
 
   async find() {
