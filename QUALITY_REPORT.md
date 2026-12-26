@@ -13,3 +13,9 @@
 配套后端的 `npm run test:admin-ui` 使用内存 API 验证真实浏览器交互、失败和竞态。`npm run test:integration` 使用新建临时 PostgreSQL/Parse/BFF 验证真实登录、安全边界、持久化及 11 个页面加载；开启 `ADMIN_TEST_FULL_DOMAIN=1` 后协同三轮 216 项、摄像头接口 14 组通过。部署前仍应验收实际摄像头硬件和 ONLYOFFICE 在线编辑。
 
 后端仓库同时修复了通用记录新增以及退出后旧 Cookie 可重放的问题，见 [配套后端完整质量报告](https://github.com/shumian916210547/admin_server/blob/master/docs/ADMIN_QUALITY_REPORT.md)。测试只使用随机账号和隔离存储，不提交截图、构建产物或真实凭据。
+
+## 2026-12-26 开发依赖治理与导出范围
+
+- 使用非强制的 `npm audit fix --package-lock-only --ignore-scripts` 更新锁文件，没有改变直接依赖版本范围，也未强制降级 Vue CLI；重新安装及回归确认兼容。独立完整依赖审计由 56 项降为 26 项（低危 5→0、中危 23→16、高危 23→9、严重 5→1）。生产依赖审计仍为 0 项。
+- 剩余 26 项来自开发工具链，其中严重项为旧 Vue CLI / SockJS 的 `websocket-driver` 依赖（需要 0.8.3 或更新版本才能修复相关公告）。自动强制修复建议会降级 Vue CLI 主版本，未采用。应继续评估受维护的构建工具迁移；不要在公网使用开发服务器。
+- CSV 默认仅加载当前显示页，不再无条件请求全表；用户可明确切换至全部授权记录。切换范围清除之前的选择，分页加载中的页面禁用导出；新增回归覆盖默认不发起全量查询、非法范围拒绝和旧记录选择隔离。

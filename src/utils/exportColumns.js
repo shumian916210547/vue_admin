@@ -41,3 +41,27 @@ export const generateExportData = (rows, columns, fields) => ({
   columns: columns.map((column) => column.title),
   columnData: rows.map((row) => columns.map((column) => data_dict(column, row, fields))),
 });
+
+/**
+ * 根据用户明确选择的导出范围加载记录；当前显示页不会触发额外的数据查询。
+ * @param {"page"|"all"} scope 导出范围，默认由调用者明确提供。
+ * @param {Array<Record<string, unknown>>} pageRows 当前列表已经展示的记录。
+ * @param {() => Promise<Array<Record<string, unknown>>>} fetchAll 全部授权记录的加载函数。
+ * @returns {Promise<Array<Record<string, unknown>>>} 独立数组；未知范围抛出错误，不回退到全量。
+ */
+export const loadExportRows = async (scope, pageRows, fetchAll) => {
+  if (scope === "page") return [...pageRows];
+  if (scope === "all") return [...await fetchAll()];
+  throw new Error("无效的导出范围。");
+};
+
+/**
+ * 过滤表格发出的选择事件，防止范围变化时仍保留旧记录。
+ * @param {Array<{objectId?: string}>} rows 当前选择。
+ * @param {Array<{objectId?: string}>} available 当前范围内的记录。
+ * @returns {Array<object>} 当前范围内去重后的真实记录。
+ */
+export const selectExportRows = (rows, available) => {
+  const selected = new Set(rows.map((row) => row?.objectId).filter(Boolean));
+  return available.filter((row) => selected.delete(row?.objectId));
+};
