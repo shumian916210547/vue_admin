@@ -54,6 +54,9 @@
         </el-form-item>
       </el-form>
     </el-tab-pane>
+    <el-tab-pane name="sessions" label="登录设备" lazy>
+      <DeviceSessions v-if="activeKey === 'sessions'" />
+    </el-tab-pane>
   </el-tabs>
   </section>
 </template>
@@ -61,6 +64,7 @@
 <script setup>
 import Parse from "@/service/parse-client";
 import Upload from "@/components/Upload.vue";
+import DeviceSessions from "@/components/DeviceSessions.vue";
 import { reactive, ref } from "vue";
 import { ElNotification } from "element-plus";
 import { arrayImgsToString } from "@/utils/utils";
