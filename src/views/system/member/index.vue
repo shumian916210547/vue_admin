@@ -12,6 +12,9 @@
             <template #icon><el-icon><Refresh /></el-icon></template>
             刷新列表
           </el-button>
+          <el-button size="small" v-auth="['permission:query', permissions]" :disabled="loading || memberLoading" @click="reviewOpen = true">
+            成员复核
+          </el-button>
           <el-button size="small" v-auth="['permission:insert', permissions]" type="primary" :disabled="!organizations.length || !roles.length" @click="openMemberModal('create')">
             <template #icon><el-icon><UserFilled /></el-icon></template>
             新增成员
@@ -161,6 +164,11 @@
       />
     </div>
 
+    <MemberReview
+      v-if="reviewOpen" :organization-id="selectedOrganizationId"
+      :include-descendants="memberQuery.includeDescendants" :scope-name="organizationFilterLabel"
+      @close="reviewOpen = false"
+    />
     <el-dialog
       v-model="memberModal.visible"
       :title="memberModal.mode === 'create' ? '新增成员账号' : '编辑成员与授权'"
@@ -259,6 +267,7 @@
 import { OfficeBuilding, Refresh, Search, UserFilled } from "@element-plus/icons-vue";
 import { computed, onMounted, reactive, ref } from "vue";
 
+import MemberReview from "@/components/MemberReview.vue";
 import { Mixins } from "@/mixins";
 import { ElNotification } from "element-plus";
 import {
@@ -281,6 +290,7 @@ const memberColumns = [
 ];
 const loading = ref(false);
 const memberLoading = ref(false);
+const reviewOpen = ref(false);
 const loadError = ref("");
 const memberLoadError = ref("");
 const organizations = ref([]);
