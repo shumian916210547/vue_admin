@@ -105,7 +105,7 @@
               >
                 重置
               </el-button>
-              <el-button size="small" :disabled="!hasExportColumns" @click="openExport">导出</el-button>
+              <el-button size="small" :disabled="!hasExportColumns || tableLoading" @click="openExport">导出</el-button>
             </div>
           </el-col>
         </el-row>
@@ -221,6 +221,7 @@
       :class-name="props.className"
       :display-name="displayName"
       :table-columns="tableColumns"
+      :page-rows="tableData"
       :fields="props.fields"
     />
   </section>

@@ -135,7 +135,7 @@ async function main() {
   paginationError = "";
   console.log("PASS 不完整、重复、总数变化、无效 ID 或总数的分页不会生成截断 CSV");
   const exportFields = { name: { type: "String" }, active: { type: "Boolean", chineseName: "启用状态" }, secret: { type: "String" } };
-  const { getExportColumns, selectExportColumns, generateExportData } = loadSource("utils/exportColumns.js", {});
+  const { getExportColumns, selectExportColumns, generateExportData, loadExportRows, selectExportRows } = loadSource("utils/exportColumns.js", {});
   const exportCols = getExportColumns([
     { key: "name", title: "名称" }, { dataIndex: "active" }, { key: "operation" },
     { key: "name", title: "重复" }, { key: "unknown" },
@@ -147,6 +147,25 @@ async function main() {
     columnData: [["否"]],
   });
   console.log("PASS 导出字段选择保持可见列顺序，预览和 CSV 一致，排除隐藏字段和虚拟操作列");
+  const pageRows = [{ objectId: "p1", active: false }, { objectId: "p2", count: 0 }];
+  const allRows = [...pageRows, { objectId: "p3" }];
+  let fetchAllCalls = 0;
+  /** @returns {Promise<Array<object>>} 模拟全部授权记录，并记录网络查询次数。 */
+  const fetchAllRows = async () => { fetchAllCalls += 1; return allRows; };
+  const pageExport = await loadExportRows("page", pageRows, fetchAllRows);
+  assert.notEqual(pageExport, pageRows);
+  assert.deepEqual(pageExport, pageRows);
+  assert.equal(fetchAllCalls, 0);
+  assert.deepEqual(await loadExportRows("page", [], fetchAllRows), []);
+  assert.equal(fetchAllCalls, 0);
+  assert.deepEqual(await loadExportRows("all", pageRows, fetchAllRows), allRows);
+  assert.equal(fetchAllCalls, 1);
+  await assert.rejects(loadExportRows("invalid", pageRows, fetchAllRows), /无效/);
+  assert.equal(fetchAllCalls, 1);
+  assert.deepEqual(selectExportRows([allRows[2], { objectId: "p2" }, { objectId: "p2" }], pageRows), [pageRows[1]]);
+  assert.deepEqual(selectExportRows([allRows[2]], []), []);
+  console.log("PASS 当前显示页无额外查询，全部授权数据须显式选择，切换范围拒绝旧记录选择");
+
 
   const { CsvSheet } = loadSource("utils/csv.js", {});
   const dangerousValues = ["=1", " +1", "\t@SUM(A1:A3)", "\r=1", "\uFEFF-1", "＋1", "＝1", "＠1", "－1"];

@@ -7,6 +7,10 @@
     destroy-on-close
   >
     <div class="common-export__controls">
+      <el-radio-group v-model="exportScope" aria-label="CSV 导出范围" size="small" @change="changeScope">
+        <el-radio-button value="page">当前显示页</el-radio-button>
+        <el-radio-button value="all">全部授权记录</el-radio-button>
+      </el-radio-group>
       <div class="common-export__count" aria-live="polite">
         已加载 {{ dataList.length }} 条，已选择 {{ selectedRows.length }} 条，共 {{ selectedColumns.length }} 列
       </div>
@@ -30,7 +34,7 @@
         border
         @selection-change="handleSelectionChange"
       >
-        <el-table-column type="selection" width="52" reserve-selection />
+        <el-table-column type="selection" width="52" />
         <el-table-column
           v-for="column in selectedColumns"
           :key="column.key || column.dataIndex"
@@ -60,7 +64,7 @@ import { computed, onBeforeUnmount, ref, watch } from "vue";
 
 import { findAll } from "@/service/base.service";
 import { CsvSheet } from "@/utils/csv";
-import { getExportColumns, selectExportColumns, generateExportData } from "@/utils/exportColumns";
+import { getExportColumns, selectExportColumns, generateExportData, loadExportRows, selectExportRows } from "@/utils/exportColumns";
 
 import CommonFields from "./CommonFields.vue";
 
@@ -76,6 +80,7 @@ const props = defineProps({
     default: () => [],
     required: true,
   },
+  pageRows: { type: Array, default: () => [] },
   fields: {
     required: true,
     type: Object,
@@ -92,6 +97,7 @@ const exporting = ref(false);
 const loadFailed = ref(false);
 const dataList = ref([]);
 const selectedRows = ref([]);
+const exportScope = ref("page");
 const selectedColumnKeys = ref([]);
 const tableRef = ref();
 let loadVersion = 0;
@@ -117,7 +123,7 @@ const handleCancel = () => {
 };
 
 /**
- * 加载待导出数据表的记录，供用户勾选后生成 CSV。
+ * 加载当前显示页或用户主动选择的全部授权记录，切换范围时使旧请求及选择失效。
  * @param {string} className 当前动态页面绑定的 Parse 类名；为空时跳过请求。
  * @returns {Promise<void>} 查询成功后替换 dataList；请求失败时显示通知。
  */
@@ -130,7 +136,7 @@ const loadData = async (className) => {
   loadFailed.value = false;
   loading.value = true;
   try {
-    const result = await findAll(className);
+    const result = await loadExportRows(exportScope.value, props.pageRows, () => findAll(className));
     if (version !== loadVersion) return;
     dataList.value = Array.isArray(result) ? [...result] : [];
   } catch (error) {
@@ -147,12 +153,20 @@ const loadData = async (className) => {
 };
 
 /**
+ * 用户选择导出范围时重新加载记录，清除上一范围内的选择。
+ * @returns {void} 触发加载并由 loadData 统一反馈失败。
+ */
+const changeScope = () => {
+  if (visible.value) void loadData(props.className);
+};
+
+/**
  * 接收 Element Plus 表格的选择变化。
  * @param {Array<Record<string, unknown>>} rows 当前选中的记录数组。
  * @returns {void} 保存当前导出选择。
  */
 const handleSelectionChange = (rows) => {
-  selectedRows.value = [...rows];
+  selectedRows.value = selectExportRows(rows, dataList.value);
 };
 
 /**
@@ -199,6 +213,7 @@ watch(
   ([nextVisible]) => {
     visible.value = nextVisible;
     if (nextVisible) {
+      exportScope.value = "page";
       selectedColumnKeys.value = exportColumns.value.map((column) => column.key);
       void loadData(props.className);
     }
