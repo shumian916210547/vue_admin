@@ -4,7 +4,7 @@
       <div>
         <span class="management-page__eyebrow">运营概览</span>
         <h1>{{ greeting }}，{{ userDisplayName }}</h1>
-        <p>这里汇总你的登录活跃、天气、常用入口和位置服务状态。</p>
+        <p>这里汇总你的登录活跃、基础服务状态、天气、常用入口和位置服务状态。</p>
       </div>
       <div class="workspace-dashboard__header-actions management-page__heading-actions">
         <span class="workspace-dashboard__date">{{ currentDateLabel }}</span>
@@ -25,7 +25,6 @@
         <p>当前会话由服务端认证、HttpOnly Cookie 与 CSRF 校验保护；数据统计仅归属于当前账号与租户。</p>
         <div class="dashboard-hero__meta">
           <span><el-icon><Timer /></el-icon> {{ lastLoginText }}</span>
-          <span><el-icon><CircleCheckFilled /></el-icon> 服务状态正常</span>
         </div>
       </div>
 
@@ -59,6 +58,8 @@
         <p v-else class="weather-card__notice">{{ weatherUpdateText }}</p>
       </aside>
     </section>
+
+    <SystemHealthCard ref="healthCard" />
 
     <section class="login-stats" aria-label="登录与活跃统计" :aria-busy="dashboardLoading">
       <header class="login-stats__header">
@@ -188,7 +189,6 @@
 import {
   Calendar,
   CircleCheck,
-  CircleCheckFilled,
   Cloudy,
   Grid,
   Loading,
@@ -201,6 +201,7 @@ import {
 import AMapLoader from "@amap/amap-jsapi-loader";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 
+import SystemHealthCard from "@/components/SystemHealthCard.vue";
 import { Mixins } from "@/mixins";
 import { getDashboardOverview } from "@/service/dashboard.service";
 import Parse from "@/service/parse-client";
@@ -230,6 +231,7 @@ const weather = ref({
   observedAt: null,
 });
 const dashboardLoading = ref(true);
+const healthCard = ref(null);
 const refreshing = ref(false);
 const overviewError = ref("");
 const weatherLoading = ref(true);
@@ -401,12 +403,12 @@ const refreshMap = async () => {
 };
 
 /**
- * 同时刷新 BFF 登录统计和天气数据，并将按钮 loading 状态限定在本次操作期间。
- * @returns {Promise<void>} 两项独立请求均完成（成功或降级）后结束。
+ * 同时刷新 BFF 登录统计、天气和基础服务状态，并将按钮 loading 状态限定在本次操作期间。
+ * @returns {Promise<void>} 所有独立请求均完成（成功或降级）后结束。
  */
 const refreshDashboard = async () => {
   refreshing.value = true;
-  await Promise.all([loadOverview(), loadWeather()]);
+  await Promise.all([loadOverview(), loadWeather(), healthCard.value?.refresh()]);
   refreshing.value = false;
 };
 

@@ -81,16 +81,19 @@ async function main() {
 
   const requests = [];
   let failQuery = false;
+  let paginationError = "";
   /** @param {object} options 必填，API 请求。 @returns {Promise<object>} 内存分页或保存结果；模拟错误时拒绝。 */
   async function request(options) {
     requests.push(options);
     if (options.url !== "/data/query") return { objectId: "saved", ...options.data.attributes };
     if (failQuery) throw new Error("模拟网络失败");
     const { skip = 0, limit = 500 } = options.data;
-    return {
-      data: Array.from({ length: Math.min(limit, Math.max(0, 1203 - skip)) }, (_, index) => ({ objectId: `row-${skip + index}` })),
-      count: 1203,
-    };
+    const data = Array.from({ length: Math.min(limit, Math.max(0, 1203 - skip)) }, (_, index) => ({ objectId: `row-${skip + index}` }));
+    if (paginationError === "missing" && skip > 0) return { data: [], count: 1203 };
+    if (paginationError === "changed" && skip > 0) return { data, count: 1204 };
+    if (paginationError === "duplicate" && skip > 0) data[0].objectId = "row-0";
+    if (paginationError === "invalid-id") delete data[0].objectId;
+    return { data, count: paginationError === "invalid-count" ? null : 1203 };
   }
   const noOp = () => {};
   const mocks = {
@@ -125,6 +128,58 @@ async function main() {
   assert(requests[0].data.filters.some((item) => item.field === "active" && item.value === false));
   assert(requests[0].data.filters.some((item) => item.field === "rank" && item.value === 0));
   console.log("PASS 超过 500 条的选项/导出完整分页，保留 false 与 0");
+  for (const mode of ["missing", "changed", "duplicate", "invalid-id", "invalid-count"]) {
+    paginationError = mode;
+    await assert.rejects(service.findAll("RegressionRecord"), /服务器返回|分页数据/);
+  }
+  paginationError = "";
+  console.log("PASS 不完整、重复、总数变化、无效 ID 或总数的分页不会生成截断 CSV");
+  const exportFields = { name: { type: "String" }, active: { type: "Boolean", chineseName: "启用状态" }, secret: { type: "String" } };
+  const { getExportColumns, selectExportColumns, generateExportData } = loadSource("utils/exportColumns.js", {});
+  const exportCols = getExportColumns([
+    { key: "name", title: "名称" }, { dataIndex: "active" }, { key: "operation" },
+    { key: "name", title: "重复" }, { key: "unknown" },
+  ], exportFields);
+  assert.deepEqual(exportCols.map(({ key, title }) => [key, title]), [["name", "名称"], ["active", "启用状态"]]);
+  assert.deepEqual(selectExportColumns(exportCols, ["secret", "active", "name"]).map((column) => column.key), ["name", "active"]);
+  assert.deepEqual(generateExportData([{ name: "测试", active: false, secret: "不应导出" }], selectExportColumns(exportCols, ["active"]), exportFields), {
+    columns: ["启用状态"],
+    columnData: [["否"]],
+  });
+  console.log("PASS 导出字段选择保持可见列顺序，预览和 CSV 一致，排除隐藏字段和虚拟操作列");
+
+  const { CsvSheet } = loadSource("utils/csv.js", {});
+  const dangerousValues = ["=1", " +1", "\t@SUM(A1:A3)", "\r=1", "\uFEFF-1", "＋1", "＝1", "＠1", "－1"];
+  const csv = new CsvSheet(["测试"], dangerousValues.map((value) => [value]));
+  assert.deepEqual(csv.content.split("\r\n").slice(1), dangerousValues.map((value) => `"'${value}"`));
+  assert.equal(new CsvSheet(["标题"], [[0], [false], [null], ['逗号,引号"']]).content, '"标题"\r\n"0"\r\n"false"\r\n""\r\n"逗号,引号"""');
+  console.log("PASS CSV 处理前导空白、控制字符、全角公式前缀和字面零值/引号");
+
+  const originalDocument = global.document;
+  const originalCreate = URL.createObjectURL;
+  const originalRevoke = URL.revokeObjectURL;
+  const originalTimeout = global.setTimeout;
+  const log = [];
+  let revokeLater;
+  try {
+    URL.createObjectURL = () => "blob:fixture";
+    URL.revokeObjectURL = (url) => { assert.equal(url, "blob:fixture"); log.push("revoked"); };
+    global.setTimeout = (fn, wait) => { assert(wait > 0); revokeLater = fn; return 0; };
+    global.document = {
+      createElement: () => ({ click: () => log.push("clicked"), remove: () => log.push("removed") }),
+      body: { appendChild: () => log.push("appended") },
+    };
+    csv.download("test.csv");
+    assert.deepEqual(log, ["appended", "clicked", "removed"]);
+    revokeLater();
+    assert.deepEqual(log, ["appended", "clicked", "removed", "revoked"]);
+  } finally {
+    global.document = originalDocument;
+    URL.createObjectURL = originalCreate;
+    URL.revokeObjectURL = originalRevoke;
+    global.setTimeout = originalTimeout;
+  }
+  console.log("PASS CSV 下载先触发点击并清理节点，延迟回收 Blob URL");
 
   requests.length = 0;
   await service.findList({ className: "RegressionRecord", pageNum: 3, pageSize: 10,

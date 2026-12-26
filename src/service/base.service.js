@@ -53,13 +53,32 @@ export const findAll = async (
   table.descending("createdAt,objectId");
   table.includeAll();
   const records = [];
+  const seen = new Set();
   let offset = 0;
+  let expectedCount;
   while (true) {
     table.skip(offset);
     const result = await table.findWithCount();
-    records.push(...result.data.filter((item) => item.id).map((item) => item.toJSON()));
+    if (!Number.isInteger(result.count) || result.count < 0) {
+      throw new Error("服务器返回的记录总数无效，请刷新后重试。");
+    }
+    if (expectedCount === undefined) expectedCount = result.count;
+    if (expectedCount > 100500 || offset + result.data.length > expectedCount) {
+      throw new Error("数据超过可导出范围或分页不一致，请缩小数据范围后重试。");
+    }
+    // 多页之间有新建、删除或记录重复时不能把不完整数据当作全量结果。
+    if (result.count !== expectedCount || (!result.data.length && offset < expectedCount)) {
+      throw new Error("分页数据已变化，请刷新后重新导出。");
+    }
+    for (const item of result.data) {
+      if (typeof item.id !== "string" || !item.id || seen.has(item.id)) {
+        throw new Error("分页数据缺失或重复，请刷新后重新导出。");
+      }
+      seen.add(item.id);
+      records.push(item.toJSON());
+    }
     offset += result.data.length;
-    if (offset >= result.count || !result.data.length) return records;
+    if (offset === expectedCount) return records;
     if (offset > 100000) throw new Error("数据超过可导出范围，请缩小数据范围后重试。");
   }
 };

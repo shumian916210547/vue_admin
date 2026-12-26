@@ -105,7 +105,7 @@
               >
                 重置
               </el-button>
-              <el-button size="small" @click="openExport">导出</el-button>
+              <el-button size="small" :disabled="!hasExportColumns" @click="openExport">导出</el-button>
             </div>
           </el-col>
         </el-row>
@@ -233,6 +233,7 @@ import { ElNotification } from "element-plus";
 import { Mixins } from "@/mixins";
 import { findAll } from "@/service/base.service";
 import { normalizeEditComponent } from "@/utils/element";
+import { getExportColumns } from "@/utils/exportColumns";
 
 import CommonExport from "./CommonExport.vue";
 import CommonFields from "./CommonFields.vue";
@@ -293,8 +294,9 @@ const emit = defineEmits([
 /** 筛选始终读取父组件的当前对象，重置为新对象后不会保留旧引用或双向 watch 递归。 */
 const where = computed(() => props.queryVal);
 const form = ref();
-const selectoptions = reactive({});
+const selectoptions = reactive(Object.create(null));
 const exportMap = reactive({ show: false });
+const hasExportColumns = computed(() => getExportColumns(props.tableColumns, props.fields).length > 0);
 const { queryPermission, getFilterField } = Mixins();
 const permissions = await queryPermission();
 
@@ -410,9 +412,9 @@ const loadSelectOptions = async (className) => {
   try {
     selectoptions[className] = await findAll(className);
   } catch (error) {
-    ElNotification.error({ title: "筛选选项加载失败", message: error.message || "请刷新页面后重试。" });
+    ElNotification.error({ title: "筛选选项加载失败", message: error?.message || "请刷新页面后重试。" });
   }
-  return selectoptions[className];
+  return selectoptions[className] || [];
 };
 
 /**
@@ -423,12 +425,17 @@ const openExport = () => {
   exportMap.show = true;
 };
 
+// 同表的多个关联筛选字段共用一次查询，避免重复全量分页。
 const filterFields = getFilterField(props.fields);
-filterFields.forEach((fieldName) => {
-  if (getEditComponent(props.fields[fieldName]) === "ElSelect") {
-    void loadSelectOptions(props.fields[fieldName]?.componentOption?.selectTable);
-  }
-});
+const relatedTables = new Set(
+  filterFields
+    .filter((fieldName) => getEditComponent(props.fields[fieldName]) === "ElSelect")
+    .map((fieldName) => props.fields[fieldName]?.componentOption?.selectTable)
+    .filter(Boolean)
+);
+for (const className of relatedTables) {
+  void loadSelectOptions(className);
+}
 
 const currentPage = computed(() => Number(props.queryState?.current || props.queryState?.pageNum) || 1);
 const pageSize = computed(() => Number(props.queryState?.pageSize) || 10);
