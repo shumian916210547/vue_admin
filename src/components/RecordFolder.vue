@@ -4,14 +4,14 @@
     :show-close="!waiting" :close-on-click-modal="false" :close-on-press-escape="!waiting" @closed="clear">
     <section class="folder" :aria-busy="waiting">
       <div class="folder__bar">
-        <el-button size="small" :type="!chat ? 'primary' : 'default'" :disabled="waiting" @click="change(false)">个人记录夹</el-button>
-        <el-button size="small" :type="chat ? 'primary' : 'default'" :disabled="waiting" @click="change(true)">逐行讨论</el-button>
-        <el-button size="small" :loading="waiting" @click="reload">刷新内容</el-button>
+        <el-button size="small" :type="!chat ? 'primary' : 'default'" :disabled="waiting || !!note" @click="change(false)">个人记录夹</el-button>
+        <el-button size="small" :type="chat ? 'primary' : 'default'" :disabled="waiting || !!note" @click="change(true)">逐行讨论</el-button>
+        <el-button size="small" :loading="waiting" :disabled="!!note" @click="reload">刷新内容</el-button>
       </div>
       <p v-if="failure" role="alert">{{ failure }}</p>
       <fieldset :disabled="waiting">
         <label v-if="!chat || policy?.enabled">从当前页选择记录
-          <select v-model="source" aria-label="选择本页行" @change="select">
+          <select v-model="source" aria-label="选择本页行" :disabled="!!note" @change="select">
             <option value="">{{ rows.length ? '请选择一行' : '本页没有数据' }}</option>
             <option v-for="(row,i) in rows" :key="row.objectId" :value="row.objectId">{{ i + 1 }} · {{ describe(row) }}</option>
           </select>
@@ -106,28 +106,60 @@
         </template>
         <template v-else-if="chat && policy">
           <p>讨论默认关闭。启用后，当前能读取该行且属于同一行组织范围的用户均可阅读和发言，包括后续加入的成员。不要写入隐私、凭据或无关数据。没有外部通知。</p>
-          <el-button v-if="policy.admin" size="small" @click="toggle">{{ policy.enabled ? "停用本表讨论" : "启用本表讨论" }}</el-button>
+          <el-button v-if="policy.admin" size="small" :disabled="!!note" @click="toggle">{{ policy.enabled ? "停用本表讨论" : "启用本表讨论" }}</el-button>
           <p v-if="!policy.enabled">本表尚未开放讨论</p>
-          <template v-else-if="thread">
+          <template v-else-if="policy.digest">
+            <el-button size="small" :disabled="!rows.length || !!note" @click="indexThreads">汇总本页讨论</el-button>
+            <DiscussionIndex v-if="digest" :entries="digest" :records="rows" :describe="describe" :time="time" @open="enter" />
+          </template>
+          <template v-if="policy.enabled && thread">
             <h3>{{ thread.closed ? "已结清" : "讨论中" }} · {{ active }}</h3>
             <p>当前版本 {{ time(thread.version) }} · 共 {{ thread.posts.length }} 条</p>
+            <div v-if="policy.digest && thread.posts.length" class="folder__bar">
+              <el-button size="small" @click="mark">{{ thread.read ? "标为未读" : "标为已读" }}</el-button>
+              <span>个人标记保留本表最近 200 行</span>
+            </div>
             <p v-if="chosen && version(chosen) !== thread.version" role="alert">列表中的版本已发生变化。请刷新原表后再发言。</p>
             <template v-else-if="!thread.closed">
-              <input v-model="note" aria-label="记录留言" placeholder="说明问题或回复进展" maxlength="400">
-              <el-button size="small" type="primary" :disabled="!note.trim()" @click="write('post')">发布留言</el-button>
+              <div v-if="reply" class="folder__bar">
+                <span>回复留言 · {{ quote(reply) }}</span>
+                <el-button size="small" @click="reply = ''">取消回复</el-button>
+              </div>
+              <input ref="composer" v-model="note" aria-label="记录留言" placeholder="说明问题或回复进展" maxlength="400">
+              <p v-if="note">请先发送或清空输入再切换记录，关闭窗口会放弃草稿。</p>
+              <el-button size="small" type="primary" :disabled="!note.trim()" @click="write('post')">{{ reply ? "发送回复" : "发布留言" }}</el-button>
             </template>
-            <el-button size="small" v-if="policy.admin && thread.posts.length" @click="write(thread.closed ? 'reopen' : 'resolve')">
+            <el-button size="small" v-if="policy.admin && thread.posts.length" :disabled="!!note" @click="write(thread.closed ? 'reopen' : 'resolve')">
               {{ thread.closed ? "重新打开讨论" : "结清讨论" }}
             </el-button>
-            <article v-for="post in thread.posts.slice().reverse()" :key="post.id">
+            <div class="folder__search" v-if="thread.posts.length">
+              <input type="search" v-model="term" aria-label="查找留言" placeholder="查找未撤回的原文" @input="part = 1">
+              <select v-model="kind" aria-label="留言类型" @change="part = 1">
+                <option value="">全部留言</option>
+                <option value="mine">我的发言</option>
+                <option value="reply">回复我的</option>
+                <option value="latest">当前记录版本</option>
+              </select>
+            </div>
+            <p role="status">匹配 {{ filtered.length }} 条留言</p>
+            <article v-for="post in filtered.slice((part-1)*8,part*8)" :key="post.id">
               <p>{{ post.mine ? "我" : post.author }} · {{ time(post.at) }}</p>
               <p v-if="post.removed">已撤回 · {{ time(post.removed) }}</p>
               <template v-else>
+                <p class="folder__compare" v-if="post.replyTo">回复{{ isMine(post.replyTo) ? "我" : "" }} · {{ quote(post.replyTo) }}</p>
                 <p>{{ post.text }}</p>
                 <p v-if="post.version !== thread.version">留言后原记录已更新</p>
-                <el-button v-if="post.mine || policy.admin" size="small" @click="write('redact', post.id)">撤回留言</el-button>
+                <div class="folder__bar">
+                  <el-button v-if="policy.digest && !thread.closed && (!chosen || version(chosen) === thread.version)" size="small" @click="respond(post.id)">回复这条</el-button>
+                  <el-button v-if="post.mine || policy.admin" size="small" :disabled="!!note" @click="write('redact', post.id)">撤回留言</el-button>
+                </div>
               </template>
             </article>
+            <div class="folder__bar" v-if="filtered.length > 8">
+              <el-button size="small" :disabled="part === 1" @click="part--">较新留言</el-button>
+              第 {{ part }} 段
+              <el-button size="small" :disabled="part*8 >= filtered.length" @click="part++">较早留言</el-button>
+            </div>
           </template>
         </template>
       </fieldset>
@@ -151,12 +183,71 @@
 import { computed, ref, watch } from "vue";
 import { ElMessageBox } from "element-plus";
 import { localDay, progress, selectEntries } from "@/utils/followup.mjs";
+import DiscussionIndex from "@/components/DiscussionIndex.vue";
 import { request } from "@/service/api-client";
 
 const props = defineProps({ query: Object, busy: Boolean, rows: Array, columns: Array, fields: Object });
 const shown = ref(false), chat = ref(false), waiting = ref(false), failure = ref("");
 const source = ref(""), group = ref("关注"), filter = ref(""), folder = ref(null);
 const policy = ref(null), active = ref(""), thread = ref(null), note = ref("");
+const digest = ref(null), reply = ref(""), composer = ref(null), term = ref(""), kind = ref(""), part = ref(1);
+const originals = computed(() => new Map((thread.value?.posts || []).filter((post) => !post.removed).map((post) => [post.id, post])));
+/** @param {string} id 原文标识。 @returns {boolean} 只关联仍然可读的本人原文。 */
+function isMine(id) { return !!originals.value.get(id)?.mine; }
+/** @param {string} id 原文标识。 @returns {string} 只在渲染时取当前原文，撤回后不保留旧摘要。 */
+function quote(id) { return originals.value.get(id)?.text.slice(0, 80) || "原留言已撤回"; }
+const filtered = computed(() => {
+  const keyword = term.value.trim().toLowerCase();
+  return (thread.value?.posts || []).filter((post) => {
+    if (post.removed) return !keyword && !kind.value;
+    if (kind.value === "mine" && !post.mine) return false;
+    if (kind.value === "reply" && (post.mine || !isMine(post.replyTo))) return false;
+    if (kind.value === "latest" && post.version !== thread.value.version) return false;
+    return post.text.toLowerCase().includes(keyword);
+  }).reverse();
+});
+/** @returns {void} 切换时清空内存中的原文、索引和输入上下文。 */
+function resetDiscussion() {
+  digest.value = thread.value = null;
+  reply.value = term.value = kind.value = "";
+  part.value = 1;
+}
+/** @param {string} id 当前可见目标。 @returns {void} 只设置引用，不把正文写入草稿。 */
+function respond(id) {
+  reply.value = id;
+  composer.value?.focus();
+}
+/** @returns {void} 按当前可见行取讨论索引，旧服务不提供。 */
+function indexThreads() {
+  run(async () => {
+    active.value = source.value = "";
+    resetDiscussion();
+    const result = await send("digest", { ids: props.rows.map((row) => row.objectId), policy: policy.value.revision });
+    if (shown.value) digest.value = result.entries;
+  });
+}
+/** @param {string} id 当前讨论索引中的原行。 @returns {void} 切换后按服务端最新策略重新鉴权。 */
+function enter(id) {
+  source.value = id;
+  select();
+}
+/** @returns {void} 只更新本人的阅读进度，保留正在填写的内容。版本错误时隐藏原文。 */
+function mark() {
+  run(async () => {
+    const current = thread.value;
+    const result = await send(current.read ? "unreadThread" : "readThread", { rowId: active.value,
+      revision: current.revision, policy: policy.value.revision, version: current.version });
+    if (thread.value === current) current.read = result.read;
+  });
+}
+/** @returns {Promise<void>} 当前服务端会重验策略和原行，无需对同一策略再次请求。 */
+async function loadThread() {
+  resetDiscussion();
+  if (policy.value?.enabled && active.value) {
+    const result = await send("discussion", { rowId: active.value, policy: policy.value.revision });
+    if (shown.value) thread.value = result;
+  }
+}
 const changed = ref(false), different = ref(false), page = ref(1), selected = ref([]);
 const chosen = computed(() => props.rows.find((row) => row.objectId === source.value));
 const keys = computed(() => props.columns.map((col) => col.dataIndex).filter((key) => {
@@ -272,7 +363,9 @@ async function run(job) {
   try { await job(); }
   catch (e) {
     resetOptions();
-    folder.value = thread.value = null;
+    resetDiscussion();
+    folder.value = policy.value = null;
+    note.value = "";
     failure.value = [400, 409, 403].includes(e.status) ? e.message : "无法确认结果，请检查授权和原记录后刷新。";
   } finally { waiting.value = false; }
 }
@@ -284,7 +377,8 @@ function clear() {
   resetOptions();
   active.value = note.value = failure.value = "";
   group.value = "关注";
-  folder.value = policy.value = thread.value = null;
+  resetDiscussion();
+  folder.value = policy.value = null;
 }
 /** @returns {Promise<void>} 只对可见的组织与表取最新内容。 */
 async function load() {
@@ -298,9 +392,11 @@ async function load() {
     if (!groups.value.includes(filter.value)) filter.value = "";
     return;
   }
-  thread.value = null;
-  policy.value = await send("policy");
-  if (policy.value.enabled && active.value) thread.value = await send("discussion", { rowId: active.value, policy: policy.value.revision });
+  resetDiscussion();
+  const policyResult = await send("policy");
+  if (!shown.value) return;
+  policy.value = policyResult;
+  await loadThread();
 }
 /** @returns {void} 手动刷新。 */
 function reload() { run(load); }
@@ -317,7 +413,7 @@ function discuss(id) {
   reload();
 }
 /** @returns {void} 切换讨论行时清除输入。 */
-function select() { if (chat.value) { active.value = source.value; note.value = ""; reload(); } }
+function select() { if (chat.value) { active.value = source.value; note.value = ""; run(loadThread); } }
 /** @returns {void} 固定当前看到的记录版本。 */
 function pin() {
   run(async () => {
@@ -359,9 +455,11 @@ function write(action, id) {
   run(async () => {
     if (action === "redact" && !await confirm("撤回后正文无法从此处恢复。")) return;
     await send(action, { id, rowId: active.value, revision: thread.value.revision, policy: policy.value.revision,
-      version: thread.value.version, text: action === "post" ? note.value : undefined });
+      version: thread.value.version, text: action === "post" ? note.value : undefined,
+      replyTo: action === "post" && reply.value ? reply.value : undefined });
+    if (!shown.value) return;
     note.value = "";
-    await load();
+    await loadThread();
   });
 }
 // 切表或更改可见列时立即关闭原记录夹，避免显示上次查询值。
