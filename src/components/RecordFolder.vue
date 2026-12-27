@@ -21,7 +21,26 @@
             <input placeholder="填写新分组或已有分组" v-model="group" maxlength="32" aria-label="保存分组名">
             <el-button size="small" type="primary" :disabled="!chosen || !group.trim()" @click="pin">收入记录夹</el-button>
           </div>
+          <details v-if="folder.tracking" class="folder__tools">
+            <summary>批量收入本页记录</summary>
+            <p>选择 1 至 20 行，已收入项不重复保存。目标分组使用上方分组名。</p>
+            <div class="folder__candidates">
+              <label v-for="(row, i) in rows" :key="row.objectId">
+                <input type="checkbox" :value="row.objectId" v-model="candidates"
+                  :disabled="pinned.has(row.objectId) || (candidates.length >= capacity && !candidates.includes(row.objectId))">
+                第 {{ i+1 }} 行 · {{ describe(row) }} {{ pinned.has(row.objectId) ? '（已收入）' : '' }}
+              </label>
+            </div>
+            <el-button size="small" :disabled="!chosenRows.length || !group.trim()" @click="capture">预览收入 {{ chosenRows.length }} 行</el-button>
+          </details>
           <p>记录夹仅本人可见，最多 60 项。刷新时按原记录查看最新值，不受当前筛选和分页限制。仅显示当前可见的前 12 个可编辑基础字段，长文本只显示前 256 字。</p>
+          <div v-if="folder.tracking" class="folder__search">
+            <input type="search" v-model="search" aria-label="检索记录夹" placeholder="搜索备注、分组、已显示的值" maxlength="256" @input="resetList">
+            <select v-model="state" aria-label="按跟进进度筛选" @change="resetList">
+              <option value="">全部进度</option>
+              <option v-for="label in states" :key="label" :value="label">{{ label }} · {{ total(label) }}</option>
+            </select>
+          </div>
           <div class="folder__bar">
             <select v-model="filter" aria-label="按分组筛选" @change="resetList">
               <option value="">全部分组</option>
@@ -29,6 +48,12 @@
             </select>
             <label><input type="checkbox" v-model="changed" @change="resetList">只看有更新</label>
             <span role="status">显示 {{ items.length }} / {{ folder.entries.length }} 项</span>
+          </div>
+          <p v-if="folder.tracking && folder.entries.length">进度按全夹统计 · 本机 {{ today }}，跨日请刷新。待跟进按日期由近到远，原行再更新会重开已完成项。</p>
+          <div v-if="folder.tracking && items.length" class="folder__bar">
+            <el-button v-if="missing.length" size="small" @click="organize('clean',missing)">清理本段失效引用（{{ missing.length }}）</el-button>
+            <el-button v-if="available.length > 1" size="small" @click="organize('regroup',available)">本段合并到分组</el-button>
+            <el-button v-if="updates.length > 1" size="small" @click="organize('acknowledge',updates)">核对本段更新（{{ updates.length }}）</el-button>
           </div>
           <p v-if="!items.length">当前没有匹配的记录。可调整分组或从本页收入记录。</p>
           <div v-if="compared.length >= 2" class="folder__compare">
@@ -43,7 +68,7 @@
               <p v-for="(cell, i) in field.cells" :key="i">记录 {{ i + 1 }} · {{ display(cell) }}</p>
             </article>
           </div>
-          <article v-for="item in items.slice((page-1)*6,page*6)" :key="item.id">
+          <article v-for="item in segment" :key="item.id">
             <p v-if="item.unavailable">原记录不可用。可移除此引用，业务表不受影响。</p>
             <template v-else>
               <div class="folder__bar">
@@ -52,6 +77,18 @@
                   加入对照 {{ selected.includes(item.id) ? selected.indexOf(item.id)+1 : "" }}</label>
               </div>
               <p>{{ item.rowId }} · 更新于 {{ time(item.version) }}</p>
+              <template v-if="folder.tracking">
+                <p v-if="item.note">个人备注 · {{ item.note }}</p>
+                <p v-if="item.due" class="folder__date">
+                  {{ progress(item, today) }} · {{ item.due }} {{ item.reopened ? '· 变更重开' : '' }}
+                </p>
+                <div class="folder__bar">
+                  <el-button size="small" @click="edit(item)">编辑个人跟进</el-button>
+                  <el-button size="small" v-if="item.due" @click="modify(item.finished ? 'resume' : 'finish',item)">
+                    {{ item.finished ? '重开跟进' : '完成跟进' }}
+                  </el-button>
+                </div>
+              </template>
               <p v-for="(v, i) in item.values" :key="i">{{ folder.columns[i].label }} · {{ display(v) }}</p>
               <div class="folder__bar">
                 <el-button v-if="item.changed" size="small" @click="modify('seen',item)">标记已核对</el-button>
@@ -96,10 +133,24 @@
       </fieldset>
     </section>
   </el-dialog>
+  <el-dialog v-model="editing" title="个人跟进" width="min(440px, 94vw)" append-to-body destroy-on-close
+    :close-on-click-modal="false" @closed="draft = null">
+    <form class="folder" v-if="draft" @submit.prevent="save">
+      <p>{{ draft.title }}</p>
+      <label>个人备注<input v-model="draft.note" maxlength="240" placeholder="仅本人可见，请勿记录敏感信息"></label>
+      <label>跟进日<input type="date" min="1000-01-01" max="9999-12-31" v-model="draft.due"></label>
+      <p>任一项可留空。清空后保存会移除该项，修改日期会重置进度。记录夹内查看，无外部通知。</p>
+      <div class="folder__bar">
+        <el-button native-type="submit" type="primary">保存跟进</el-button>
+        <el-button @click="editing = false">取消编辑</el-button>
+      </div>
+    </form>
+  </el-dialog>
 </template>
 <script setup>
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { ElMessageBox } from "element-plus";
+import { localDay, progress, selectEntries } from "@/utils/followup.mjs";
 import { request } from "@/service/api-client";
 
 const props = defineProps({ query: Object, busy: Boolean, rows: Array, columns: Array, fields: Object });
@@ -114,7 +165,81 @@ const keys = computed(() => props.columns.map((col) => col.dataIndex).filter((ke
     && !["objectId","createdAt","updatedAt","company","organization","ACL","operation","authData","sessionToken","password","constructor","prototype"].includes(key);
 }).slice(0,12));
 const groups = computed(() => [...new Set(folder.value.entries.filter((v) => !v.unavailable).map((v) => v.group))]);
-const items = computed(() => folder.value.entries.filter((item) => (!changed.value || item.changed) && (!filter.value || item.group === filter.value)));
+const today = ref(localDay(new Date())), state = ref(""), search = ref("");
+const editing = ref(false), draft = ref(null), candidates = ref([]);
+const states = ["待跟进", "已逾期", "今天", "未来", "变更重开", "已完成", "未安排", "不可用"];
+const pinned = computed(() => new Set(folder.value.entries.filter((v) => !v.unavailable).map((v) => v.rowId)));
+const capacity = computed(() => Math.min(20, 60 - folder.value.entries.length));
+const chosenRows = computed(() => props.rows.filter((row) => candidates.value.includes(row.objectId) && !pinned.value.has(row.objectId)));
+const items = computed(() => selectEntries(folder.value.entries, today.value,
+  { changed: changed.value, group: filter.value, search: search.value, state: state.value }));
+const segment = computed(() => items.value.slice((page.value - 1) * 6, page.value * 6));
+const available = computed(() => segment.value.filter((v) => !v.unavailable));
+const missing = computed(() => segment.value.filter((v) => v.unavailable));
+const updates = computed(() => available.value.filter((v) => v.changed));
+
+/** @param {string} label 进度。 @returns {number} 按全夹统计，独立于临时筛选。 */
+function total(label) { return selectEntries(folder.value.entries, today.value, { state: label, search: "" }).length; }
+/** @param {object} item 当前可见条目。 @returns {string} 仅为屏幕内核对提供标识与首个可见值。 */
+function title(item) { return [item.rowId, item.values[0]?.text?.slice(0, 24)].filter(Boolean).join(" · "); }
+/** @param {object} item 当前版本。 @returns {void} 在独立对话框编辑个人偏好，不影响业务字段。 */
+function edit(item) {
+  draft.value = { id: item.id, version: item.version, title: title(item), note: item.note, due: item.due };
+  editing.value = true;
+}
+/** @returns {void} 仅提交显式的私有内容，原行失效时清空旧数据。 */
+function save() {
+  const { id, version, note, due } = draft.value;
+  editing.value = false;
+  run(async () => {
+    await send("plan", { id, version, note, due, revision: folder.value.revision });
+    await load();
+  });
+}
+/** @returns {void} 批量收入前展示本次确切的选择，整批提交同一个记录夹版本。 */
+function capture() {
+  run(async () => {
+    const rows = chosenRows.value.map((row) => ({ rowId: row.objectId, version: version(row) }));
+    const destination = group.value.trim();
+    const summary = chosenRows.value.map((row) => row.objectId + " · " + describe(row)).join("\n");
+    if (!rows.length || !await confirm(`将以下 ${rows.length} 行收入「${destination}」？\n${summary}`)) return;
+    await send("capture", { group: destination, rows, revision: folder.value.revision });
+    resetOptions();
+    await load();
+  });
+}
+/** @param {string} action 整理动作。 @param {object[]} list 当前段可处理的条目。
+ * @returns {void} 只提交预览中列出的引用，清理不携带失效项原信息。所有操作不写业务表。
+ */
+function organize(action, list) {
+  run(async () => {
+    const rows = list.map(({ id, version }) => ({ id, version }));
+    const destination = action === "regroup" ? await askGroup(group.value) : undefined;
+    if (action === "regroup" && !destination) return;
+    const text = action === "regroup" ? `移动至「${destination}」` : "标记为已核对，跟进进度不变";
+    const summary = action === "clean" ? `移除本段 ${rows.length} 条当前不可用的私人引用及备注？此操作无法撤销。`
+      : `以下 ${rows.length} 条将${text}，确认继续？\n${list.map(title).join("\n")}`;
+    if (!await confirm(summary)) return;
+    await send(action, { rows, group: destination, revision: folder.value.revision });
+    if (action === "regroup") filter.value = "";
+    await load();
+  });
+}
+/** @param {string} current 初始分组。 @returns {Promise<string>} 取消返回空串。 */
+async function askGroup(current) {
+  try {
+    return (await ElMessageBox.prompt("填写目标分组名称", "移动分组", { inputValue: current,
+      inputValidator: (v) => Boolean(v?.trim() && v.length <= 32) || "请填写 1 到 32 字", confirmButtonText: "确认移动" })).value.trim();
+  } catch { return ""; }
+}
+/** @returns {void} 关闭、切表或收入后清除筛选及暂存项。 */
+function resetOptions() {
+  state.value = search.value = source.value = filter.value = "";
+  changed.value = false;
+  candidates.value = [];
+  editing.value = false;
+  draft.value = null;
+}
 const compared = computed(() => selected.value.map((id) => items.value.find((row) => row.id === id)).filter(Boolean));
 const matrix = computed(() => folder.value.columns.map((col, index) => {
   const cells = compared.value.map((item) => item.values[index]);
@@ -146,6 +271,7 @@ async function run(job) {
   failure.value = "";
   try { await job(); }
   catch (e) {
+    resetOptions();
     folder.value = thread.value = null;
     failure.value = [400, 409, 403].includes(e.status) ? e.message : "无法确认结果，请检查授权和原记录后刷新。";
   } finally { waiting.value = false; }
@@ -155,16 +281,20 @@ function resetList() { page.value = 1; selected.value = []; different.value = fa
 /** @returns {void} 关闭时清除输入。 */
 function clear() {
   resetList();
-  source.value = filter.value = active.value = note.value = failure.value = "";
+  resetOptions();
+  active.value = note.value = failure.value = "";
   group.value = "关注";
-  changed.value = false;
   folder.value = policy.value = thread.value = null;
 }
 /** @returns {Promise<void>} 只对可见的组织与表取最新内容。 */
 async function load() {
   if (!chat.value) {
     resetList();
-    folder.value = await send("folder");
+    candidates.value = [];
+    const value = await send("folder");
+    if (!shown.value) return;
+    today.value = localDay(new Date());
+    folder.value = value;
     if (!groups.value.includes(filter.value)) filter.value = "";
     return;
   }
@@ -192,14 +322,13 @@ function select() { if (chat.value) { active.value = source.value; note.value = 
 function pin() {
   run(async () => {
     await send("pin", { rowId: source.value, group: group.value, version: version(chosen.value), revision: folder.value.revision });
-    source.value = filter.value = "";
-    changed.value = false;
+    resetOptions();
     await load();
   });
 }
 /** @param {string} prompt 提示内容。 @returns {Promise<boolean>} 仅明确确认才提交。 */
 async function confirm(prompt) {
-  try { await ElMessageBox.confirm(prompt, "确认操作", { confirmButtonText: "确定操作", cancelButtonText: "取消" }); return true; }
+  try { await ElMessageBox.confirm(prompt, "确认操作", { customClass: "folder-confirm", confirmButtonText: "确定操作", cancelButtonText: "取消" }); return true; }
   catch { return false; }
 }
 /** @param {string} action 单条操作。 @param {object} item 个人夹当前项。 @returns {void} 移除只清除本人引用。 */
@@ -207,14 +336,12 @@ function modify(action, item) {
   run(async () => {
     let value;
     if (action === "move") {
-      try {
-        value = (await ElMessageBox.prompt("填写目标分组名称", "移动分组", { inputValue: item.group,
-          inputValidator: (v) => Boolean(v?.trim() && v.length <= 32) || "请填写 1 到 32 字", confirmButtonText: "确认移动" })).value;
-      } catch { return; }
+      value = await askGroup(item.group);
+      if (!value) return;
     }
-    if (action === "unpin" && !await confirm("仅移除个人记录夹中的引用，原记录不变。")) return;
+    if (action === "unpin" && !await confirm("将移除个人引用及备注、跟进计划，原记录不变。")) return;
     await send(action, { id: item.id, version: item.version, group: value, revision: folder.value.revision });
-    filter.value = "";
+    if (action === "move") filter.value = "";
     await load();
   });
 }
@@ -237,8 +364,24 @@ function write(action, id) {
     await load();
   });
 }
+// 切表或更改可见列时立即关闭原记录夹，避免显示上次查询值。
+watch(() => [props.query?.className, ...keys.value].join("|"), () => {
+  if (shown.value) { shown.value = false; clear(); }
+});
 </script>
-<style scoped>
+<style lang="scss" scoped>
+.folder__tools {
+  min-width: 0;
+  summary { cursor: pointer; color: var(--el-color-primary); padding-block: 6px; }
+}
+.folder__candidates { display: grid; gap: 5px; max-height: 192px; overflow: auto; margin-block: 10px; }
+.folder__search { display: grid; grid-template-columns: 1fr minmax(140px, 34%); gap: 8px; min-width: 0; }
+.folder__date { font-weight: 600; }
+:global(.folder-confirm .el-message-box__message) { white-space: pre-line; overflow-wrap: anywhere; max-height: 45vh; overflow-y: auto; }
+@media (max-width: 520px) {
+  .folder__search { grid-template-columns: minmax(0,1fr); }
+  .folder__bar .el-button { min-height: 32px; }
+}
 .folder, .folder fieldset, .folder article, .folder__compare { display: grid; gap: 10px; min-width: 0; overflow-wrap: anywhere; line-height: 1.5; }
 .folder fieldset { border: 0; padding: 0; margin: 0; }
 .folder article { border: 1px solid var(--el-border-color); border-radius: 10px; padding: 12px; }
