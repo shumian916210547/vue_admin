@@ -143,16 +143,34 @@
             :pager-count="5" :page-size="10" :total="result.items.length" />
         </template>
         <p>读取于 {{ new Date(snapshot.checkedAt).toLocaleString() }}。<template v-if="['checklist','coverage'].includes(state.mode)">按台账返回的数值与粘贴的十进制原文比较，无法恢复入库前精度。</template><template v-else>数值采用浮点运算，汇总一般显示至多六位小数，微小数与分位等近似值保留有效数字。</template>行号仅用于当前快照。</p>
-        <el-dialog v-model="details" title="来源明细" width="min(820px, 94vw)" append-to-body destroy-on-close>
-          <div class="check__scroll" role="region" tabindex="0" aria-label="来源明细表">
+        <el-dialog v-model="details" title="来源明细" width="min(820px, 94vw)" top="5vh" append-to-body destroy-on-close @closed="forgetDetails">
+          <div class="check__bar">
+            <label>检索<input type="search" v-model="detailWord" maxlength="160" aria-label="检索本组明细" placeholder="可见字段内容"></label>
+            <label>排序
+              <select v-model="detailSort" aria-label="明细排序">
+                <option :value="-1">原顺序</option>
+                <option v-for="field in columns" :key="field.key" :value="field.index">{{ field.title }}</option>
+              </select>
+            </label>
+            <label v-if="detailSort >= 0"><input type="checkbox" v-model="detailDesc">降序</label>
+            <label v-if="measures.length">小计
+              <select v-model="detailMetric" aria-label="小计字段">
+                <option :value="-1">不计算</option>
+                <option v-for="field in measures" :key="field.key" :value="field.index">{{ field.title }}</option>
+              </select>
+            </label>
+          </div>
+          <p class="check__subtotal" role="status">本组匹配 {{ matched.length }} / {{ detailRows.length }} 行<span v-if="subtotal"> · 有效 {{ subtotal[0] }} · 合计 {{ subtotal[1] }} · 均值 {{ subtotal[2] }}</span></p>
+          <p v-if="!matched.length">本组无匹配记录，请调整检索内容。</p>
+          <div v-else class="check__scroll" role="region" tabindex="0" aria-label="来源明细表">
             <table><thead><tr><th>行号</th><th v-for="field in columns" :key="field.key">{{ field.title }}</th></tr></thead>
-              <tbody><tr v-for="row in detailRows.slice((detailPage - 1) * 10, detailPage * 10)" :key="row.index">
+              <tbody><tr v-for="row in matched.slice((detailPage - 1) * 10, detailPage * 10)" :key="row.index">
                 <td>{{ row.index + 1 }}</td><td v-for="(value, k) in row.values" :key="k">{{ display(value) }}</td>
               </tr></tbody>
             </table>
           </div>
-          <el-pagination v-if="detailRows.length > 10" v-model:current-page="detailPage" small layout="prev, pager, next"
-            :pager-count="5" :page-size="10" :total="detailRows.length" />
+          <el-pagination v-if="matched.length > 10" v-model:current-page="detailPage" small layout="prev, pager, next"
+            :pager-count="5" :page-size="10" :total="matched.length" />
         </el-dialog>
       </template>
     </section>
@@ -164,7 +182,7 @@ import { readAnalysis } from "@/service/base.service";
 import { checks, guide, diagnose } from "@/utils/diagnose.mjs";
 import { coverage, instructions, scenarios } from "@/utils/coverage.mjs";
 import { reconcile } from "@/utils/reconcile.mjs";
-import { display, evaluate } from "@/utils/analysis.mjs";
+import { display, evaluate, inspectRows, summary } from "@/utils/analysis.mjs";
 import { getExportColumns } from "@/utils/exportColumns";
 import { CsvSheet } from "@/utils/csv";
 
@@ -177,7 +195,7 @@ const descriptions = {
   diagnose: "使用同一批已读取的记录，只生成待核实的线索。",
   coverage:"按可见库存与本地规划假设逐项测算。单位须一致，固定日耗，UTC 自然日，不考虑节假日、分次到货或损耗。不写回、不下单，假设不上传。",
   checklist: "从电子表格粘贴两列，按文本唯一标识核对实测数与当前台账。仅在浏览器内计算，不上传、不写回。最多 500 行。",
-  summary: "空值不参与合计和平均。可从每个指标查看参与计算的记录。",
+  summary: "按已读取的数值计算，空值不参与。非整除均值为近似数。可查看参与计算的记录。",
   group: "按分组行数从多到少排列。占比以本次查询的全部行数为分母。",
   time: "按 UTC 自然日或月统计。只列有数据的周期，空日期不参与变化计算。",
   pivot: "按两列的组合统计行数。横向最多 12 种值，可滚动查看。",
@@ -200,6 +218,19 @@ const needle = ref("");
 const pickPage = ref(1);
 watch(needle, () => { pickPage.value = 1; });
 const detailRows = shallowRef([]);
+const detailWord = ref(""), detailSort = ref(-1), detailDesc = ref(false), detailMetric = ref(-1);
+const matched = computed(() => inspectRows(detailRows.value, detailWord.value, detailSort.value, detailDesc.value));
+const subtotal = computed(() => detailMetric.value < 0 ? null : summary(matched.value.map(row => row.values), detailMetric.value));
+watch([detailWord, detailSort, detailDesc], () => { detailPage.value = 1; });
+/** @returns {void} 明细只在本次下钻时有效，清除关键字和排序，不写入导出设置或视图。 */
+function forgetDetails() {
+  if (details.value) return;
+  detailRows.value = [];
+  detailWord.value = "";
+  detailSort.value = detailMetric.value = -1;
+  detailDesc.value = false;
+  detailPage.value = 1;
+}
 const find = ref(""), choosing = ref(false), chosenFields = ref([]), projection = ref(null);
 const state = reactive({ scenario:"reserved", basis:"", delay:1, plan:"", check: "link", required: [], mode: "summary", dimension: 0, second: 1, measure: -1, keys: [], period: "day", low: "", high: "", chosen: [], pasted: "", combine: false, varianceOrder: false, differences: true, tolerance: "0", changed: true });
 watch(() => [state.dimension,state.measure], () => { state.combine = false; });
@@ -277,7 +308,7 @@ function clear() {
   loading.value = false;
   snapshot.value = null;
   details.value = false;
-  detailRows.value = [];
+  forgetDetails();
   Object.assign(state, { scenario:"reserved", basis:"", delay:1, plan:"", check: "link", required: [], keys: [], low: "", high: "", chosen: [], pasted: "", combine: false, varianceOrder: false, differences: true, tolerance: "0", changed: true, period: "day" });
 }
 /** @returns {Promise<void>} 按提交条件重新鉴权读取，出错不回退旧数据或本页。 */
@@ -327,7 +358,11 @@ watch([() => props.query, () => JSON.stringify(fieldsShown.value.map(field => [f
   if (shown.value) { clear(); shown.value = false; }
 });
 /** @param {object} row 分组或问题行。 @returns {void} 仅查看当前快照对应记录，不扩大范围。 */
-function drill(row) { detailPage.value = 1; detailRows.value = row.source; details.value = true; }
+function drill(row) {
+  forgetDetails();
+  detailRows.value = row.source;
+  details.value = true;
+}
 /**
  * @param {boolean} exporting 核验通过后是否下载当前结果。旧接口无版本时重新比对同投影和顺序。
  * @returns {Promise<void>} 每次重新鉴权。漂移或失权清除旧数据，短暂断网保留输入并禁止交付。
@@ -378,6 +413,7 @@ function download() {
 
 <style scoped lang="scss">
 .check { max-height: 76vh; overflow-y: auto; color: var(--app-ink); }
+.check__subtotal { overflow-wrap: anywhere; line-height: 1.6; margin: 0 0 12px; color: var(--app-ink); }
 .check__select { padding: 10px; border: 1px solid var(--app-border-soft); border-radius: 8px; overflow-wrap: anywhere; }
 .check p { overflow-wrap: anywhere; margin: 10px 0; line-height: 1.6; color: var(--app-muted); }
 .check [role="alert"] { color: var(--el-color-danger); }
