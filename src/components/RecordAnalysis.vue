@@ -6,7 +6,8 @@
         <strong v-if="snapshot">本次查询共 {{ rows.length }} 条 · {{ columns.length }} 列</strong>
         <el-button size="small" :disabled="loading" @click="pickFields">选择核对列</el-button>
         <el-button size="small" :loading="loading" :disabled="choosing" @click="refresh">重新读取</el-button>
-        <el-button v-if="rows.length && !choosing" size="small" :disabled="!result.items.length" @click="download">导出核对结果</el-button>
+        <el-button v-if="snapshot && !choosing" size="small" :loading="checking" @click="verify(false)">核验时效</el-button>
+        <el-button v-if="rows.length && !choosing" size="small" :disabled="checking || !result.items.length" @click="verify(true)">导出核对结果</el-button>
       </div>
       <p>按最后一次成功提交的条件重新读取全部匹配行，限 500 行、24 个当前可见的文本、数值、日期或是非字段。不包含指针和未提交输入。</p>
       <section v-if="choosing" class="check__select">
@@ -23,6 +24,7 @@
           </label>
         </div>
       </section>
+      <p v-if="snapshot && !choosing" role="status">{{ checking ? "正在核验当前权限和有序结果…" : verified || "下载前将重新核验。核验一致时保留清单，数据变更或权限失效将清空结果和输入，请留好原件。" }}</p>
       <p v-if="error" role="alert">{{ error }}</p>
       <p v-else-if="snapshot && !rows.length" role="status">当前条件没有匹配记录，可返回列表调整筛选。</p>
       <template v-if="rows.length && !choosing">
@@ -139,7 +141,7 @@
   </el-dialog>
 </template>
 <script setup>
-import { computed, reactive, ref, shallowRef, watch } from "vue";
+import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from "vue";
 import { readAnalysis } from "@/service/base.service";
 import { checks, guide, diagnose } from "@/utils/diagnose.mjs";
 import { reconcile } from "@/utils/reconcile.mjs";
@@ -166,7 +168,7 @@ const descriptions = {
 };
 const fieldsShown = computed(() => getExportColumns(props.columns, props.fields).filter(({ key }) =>
   ["String", "Number", "Date", "Boolean"].includes(props.fields[key].type) &&
-  !["company", "organization", "objectId", "ACL", "authData", "sessionToken", "password", "constructor", "prototype"].includes(key)));
+  props.fields[key].editComponent !== "ElInputPassword" && !["company", "organization", "objectId", "ACL", "authData", "sessionToken", "password", "constructor", "prototype"].includes(key)));
 const shown = ref(false);
 const loading = ref(false);
 const error = ref("");
@@ -219,6 +221,18 @@ watch(find, () => { page.value = 1; });
 const visible = computed(() => result.value.items.slice((page.value - 1) * 10, page.value * 10));
 watch(state, () => { page.value = 1; find.value = ""; });
 let version = 0;
+let active;
+const verified = ref("");
+const checking = ref(false);
+/** @returns {void} 模式或结果变化时取消导出，不让迟到的请求自动下载其他条件的文件。 */
+function cancelVerification() {
+  if (!checking.value) return;
+  active?.abort();
+  checking.value = false;
+  verified.value = "操作已取消，请按当前条件重新核验";
+}
+watch([state, find, choosing], cancelVerification, { deep:true, flush:"sync" });
+onBeforeUnmount(() => { version++; active?.abort(); });
 
 /** @param {string} mode 选定分析方法。 @returns {void} 按字段类型选择合适的初始维度。 */
 function select(mode) {
@@ -234,6 +248,9 @@ function clear() {
   needle.value = find.value = "";
   pickPage.value = 1;
   version++;
+  active?.abort();
+  checking.value = false;
+  verified.value = "";
   loading.value = false;
   snapshot.value = null;
   details.value = false;
@@ -254,7 +271,8 @@ async function refresh() {
       pickFields();
       return;
     }
-    const data = await readAnalysis(props.query, requested.map((item) => item.key));
+    active = new AbortController();
+    const data = await readAnalysis(props.query, requested.map((item) => item.key), { signal:active.signal });
     if (ticket !== version) return;
     if (!Array.isArray(data?.rows) || data.columns?.length !== requested.length ||
       data.columns.some((field, index) => field.key !== requested[index].key || field.type !== props.fields[field.key].type)) throw new Error();
@@ -281,11 +299,48 @@ function applyFields() {
   refresh();
 }
 // 路由切换或显示列变化时立刻清掉旧快照与来源明细。
-watch(() => [props.query?.className, ...fieldsShown.value.map((field) => field.key)].join("|"), () => {
+watch([() => props.query, () => JSON.stringify(fieldsShown.value.map(field => [field.key, field.title, props.fields[field.key].type]))], () => {
   if (shown.value) { clear(); shown.value = false; }
 });
 /** @param {object} row 分组或问题行。 @returns {void} 仅查看当前快照对应记录，不扩大范围。 */
 function drill(row) { detailPage.value = 1; detailRows.value = row.source; details.value = true; }
+/**
+ * @param {boolean} exporting 核验通过后是否下载当前结果。旧接口无版本时重新比对同投影和顺序。
+ * @returns {Promise<void>} 每次重新鉴权。漂移或失权清除旧数据，短暂断网保留输入并禁止交付。
+ */
+async function verify(exporting) {
+  if (checking.value || !snapshot.value || choosing.value) return;
+  const original = snapshot.value;
+  const session = new AbortController();
+  active = session;
+  checking.value = true;
+  verified.value = error.value = "";
+  try {
+    const keys = original.columns.map(field => field.key);
+    const check = await readAnalysis(props.query, keys, { verifyRevision:original.revision, signal:session.signal });
+    if (session.signal.aborted || snapshot.value !== original || !shown.value) return;
+    const same = original.revision ? check.current === true :
+      JSON.stringify(check.columns) === JSON.stringify(original.columns.map(({key,type}) => ({ key, type }))) &&
+      JSON.stringify(check.rows) === JSON.stringify(original.rows);
+    if (!same || !Number.isFinite(Date.parse(check.checkedAt))) {
+      clear();
+      error.value = "核对来源已变化，旧结果已撤下，请重新读取。";
+      return;
+    }
+    verified.value = new Date(check.checkedAt).toLocaleString() + (original.revision ? " 权限与来源版本已核验" : " 已重读，显示值与顺序一致（无版本信息）");
+    if (exporting) download();
+  } catch (err) {
+    if (session.signal.aborted) return;
+    if (!err.status || err.status >= 500 || err.status === 429) {
+      error.value = "核验未完成，暂不能下载，请稍后重试。";
+    } else {
+      clear();
+      error.value = "无法确认当前权限与来源，旧结果已撤下，请重新读取。";
+    }
+  } finally {
+    if (active === session) checking.value = false;
+  }
+}
 /** @returns {void} 仅下载当前方法的结果，不后台附加原始行。 */
 function download() {
   const context = state.mode === "diagnose" ? checks[state.check] : state.mode === "checklist" ? "容差 " + state.tolerance : state.mode === "range" ? "下限 " + state.low + " 上限 " + state.high :
