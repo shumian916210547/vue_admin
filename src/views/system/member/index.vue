@@ -21,7 +21,7 @@
           </el-button>
         </div>
       </header>
-      <SetupBar ref="guide" />
+      <SetupBar ref="guide" :members="members" :fetching="memberLoading || loading" />
 
       <el-alert
         v-if="loadError"
@@ -228,6 +228,9 @@
           <p class="form-item-help">可关联一个或多个启用组织，用于记录成员所属关系。</p>
         </el-form-item>
         <el-form-item label="组织数据权限" prop="scopeIds">
+          <el-button v-if="canReuseLeaves" class="scope-use" size="small" :disabled="memberModal.submitting" @click="copyLeaves">
+            将已选末级组织填入范围
+          </el-button>
           <el-tree-select
             size="small"
             v-model="memberForm.scopeIds"
@@ -239,7 +242,12 @@
             multiple
             placeholder="请选择可访问的组织数据范围"
           />
-          <p class="form-item-help">可配置一个或多个组织；选中节点会覆盖其全部下级组织数据。</p>
+          <p class="form-item-help">选中节点覆盖其全部下级组织，范围不会随关联组织同步。请核对后再保存。</p>
+          <div v-if="memberForm.scopeIds.length" class="scope-impact" role="status">
+            当前树预计覆盖 {{ impact.count }} 个启用组织，其中 {{ impact.indirect }} 个来自下级。
+            <strong v-if="impact.extra">含 {{ impact.extra }} 个未关联的组织。</strong>
+            <strong v-if="impact.unresolved">部分节点不可用，请重新选择。</strong>
+          </div>
         </el-form-item>
         <el-row :gutter="12">
           <el-col :xs="24" :md="12">
@@ -367,7 +375,43 @@ const toTreeData = (nodes) =>
   }));
 
 const organizationSelectTree = computed(() => toTreeData(tree.value));
-const organizationTree = computed(() => toTreeData(tree.value));
+// 同源树供列表和下拉框只读使用。
+const organizationTree = organizationSelectTree;
+/** 仅新建且尚未设置范围时允许手动复制全部启用叶节点。不得自动带入父节点或覆盖现有选择。 */
+const canReuseLeaves = computed(() => {
+  if (memberModal.mode !== "create" || memberForm.scopeIds.length || !memberForm.organizationIds.length) return false;
+  const leaves = new Set();
+  const queue = [...organizationSelectTree.value];
+  while (queue.length) {
+    const node = queue.pop();
+    if (node.disabled) continue;
+    if (!node.children.length) leaves.add(node.key);
+    else queue.push(...node.children);
+  }
+  return memberForm.organizationIds.every(id => leaves.has(id));
+});
+/** @returns {void} 仅填入可撤销的表单草稿，不提交成员。 */
+function copyLeaves() {
+  if (canReuseLeaves.value && !memberModal.submitting) memberForm.scopeIds = [...memberForm.organizationIds];
+}
+/** 以本次加载的树预览覆盖，祖先与子节点重合时只算一次，不取代服务器核验。 */
+const impact = computed(() => {
+  const selected = new Set(memberForm.scopeIds), linked = new Set(memberForm.organizationIds);
+  const seen = new Set();
+  let extra = 0, indirect = 0;
+  const queue = organizationSelectTree.value.map(node => ({ node, inherited: false }));
+  while (queue.length) {
+    const { node, inherited } = queue.pop();
+    const included = !node.disabled && (inherited || selected.has(node.key));
+    if (included && !seen.has(node.key)) {
+      seen.add(node.key);
+      if (!linked.has(node.key)) extra++;
+      if (!selected.has(node.key)) indirect++;
+    }
+    for (const child of node.children) queue.push({ node: child, inherited: included });
+  }
+  return { count: seen.size, extra, indirect, unresolved: [...selected].some(id => !seen.has(id)) };
+});
 const positionOptions = computed(() => roles.value.map((role) => ({ value: role.objectId, label: role.name })));
 const organizationFilterLabel = computed(() => {
   if (!selectedOrganizationId.value) return "全部组织";
@@ -616,6 +660,9 @@ onMounted(() => {
 </script>
 
 <style lang="scss" scoped>
+.scope-use { margin-bottom: 6px; max-width: 100%; white-space: normal; height: auto; }
+.scope-impact { line-height: 1.6; overflow-wrap: anywhere; color: var(--app-ink); }
+.scope-impact strong { color: var(--el-color-danger); }
 .member-page {
   display: flex;
   height: 100%;
