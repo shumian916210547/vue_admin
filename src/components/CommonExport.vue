@@ -7,52 +7,95 @@
     destroy-on-close
   >
     <div class="common-export__controls">
-      <el-radio-group v-model="exportScope" aria-label="CSV 导出范围" size="small" @change="changeScope">
+      <el-radio-group v-model="exportScope" :disabled="exporting" aria-label="导出范围" size="small" @change="changeScope">
         <el-radio-button value="page">当前显示页</el-radio-button>
         <el-radio-button v-if="appliedQuery" value="matching">本次查询全部页</el-radio-button>
         <el-radio-button value="all">全部授权记录</el-radio-button>
       </el-radio-group>
       <div class="common-export__count" aria-live="polite">
-        已加载 {{ dataList.length }} 条，已选择 {{ selectedRows.length }} 条，共 {{ selectedColumns.length }} 列
+        已加载 {{ dataList.length }} 条，已选择 {{ chosen.size }} 条，共 {{ selectedColumns.length }} 列
       </div>
-      <el-button size="small" @click="toggleExportColumns">{{ allColumnsSelected ? "清空字段选择" : "选择全部字段" }}</el-button>
-      <el-checkbox-group v-model="selectedColumnKeys" aria-label="CSV 导出字段" class="common-export__column-options">
+      <el-button size="small" :disabled="exporting" @click="toggleExportColumns">{{ allColumnsSelected ? "清空字段选择" : "选择全部字段" }}</el-button>
+      <el-checkbox-group v-model="selectedColumnKeys" :disabled="exporting" aria-label="导出字段" class="common-export__column-options">
         <el-checkbox v-for="column in exportColumns" :key="column.key" :value="column.key">
           {{ column.title }}
         </el-checkbox>
       </el-checkbox-group>
-      <el-button v-if="loadFailed" size="small" type="primary" @click="loadData(className)">重新加载</el-button>
+      <el-button v-if="loadFailed && !feedback" size="small" type="primary" @click="loadData(className)">重新加载</el-button>
     </div>
+    <section v-if="business || pages > 1" class="dispatch">
+      <div class="dispatch__row">
+        <el-input v-if="business" v-model="term" :disabled="exporting" clearable maxlength="120" placeholder="在勾选的列中查找记录" />
+        <span role="status">匹配 {{ filtered.length }} 条</span>
+        <el-button size="small" :disabled="!filtered.length || exporting" @click="pickMatches">选择全部匹配</el-button>
+        <el-button size="small" :disabled="!chosen.size || exporting" @click="chosen = new Set()">清空行选择</el-button>
+        <label><input v-model="only" type="checkbox" :disabled="exporting" />仅看已选</label>
+      </div>
+      <details v-if="business">
+        <summary>交接设置 · {{ names[format] }}</summary>
+        <div class="dispatch__row">
+          <select v-model="format" :disabled="exporting" aria-label="输出格式">
+            <option v-for="(value, key) in names" :key="key" :value="key">{{ value }}</option>
+          </select>
+          <label><input v-model="keys" type="checkbox" :disabled="exporting" />用字段标识作标题</label>
+        </div>
+        <p>JSON 仅适用基础标量。遮盖后保留末四位，短值全部遮盖。搜索或更换字段将清空行选择。</p>
+        <div class="dispatch__fields">
+          <div v-for="item in selectedColumns" :key="item.key" class="dispatch__row">
+            <span>{{ item.key }}</span>
+            <el-input :model-value="aliases[item.key] ?? item.title" :aria-label="item.key + '输出标题'"
+              :disabled="keys || exporting" maxlength="80" @update:model-value="aliases[item.key] = $event" />
+            <label><input v-model="masked" :disabled="exporting" type="checkbox" :value="item.key" :aria-label="'遮盖' + item.key" />遮盖</label>
+          </div>
+        </div>
+      </details>
+      <div v-if="pages > 1" class="dispatch__row">
+        <el-button size="small" :disabled="part === 1 || exporting" @click="part--">上一段</el-button>
+        <span>预览 {{ part }} / {{ pages }}</span>
+        <el-button size="small" :disabled="part >= pages || exporting" @click="part++">下一段</el-button>
+      </div>
+    </section>
     <div class="common-export__table-wrap" :style="{ height: `${tableHeight}px` }">
       <el-table
-        ref="tableRef"
         v-loading="loading"
         size="small"
         width="100%"
-        :data="dataList"
+        :data="slice"
         :empty-text="loadFailed ? '加载失败，请重试' : '暂无可导出记录'"
         row-key="objectId"
         border
-        @selection-change="handleSelectionChange"
       >
-        <el-table-column type="selection" width="52" />
+        <el-table-column width="52">
+          <template #header>
+            <el-checkbox aria-label="选中当前预览段" :disabled="exporting || !slice.length"
+              :model-value="!!slice.length && picked === slice.length" :indeterminate="picked > 0 && picked < slice.length"
+              @change="toggle(slice, $event)" />
+          </template>
+          <template #default="{ row, $index }">
+            <el-checkbox :aria-label="'选择第' + ((part - 1) * 50 + $index + 1) + '行'" :disabled="exporting"
+              :model-value="chosen.has(row.objectId)" @change="toggle([row], $event)" />
+          </template>
+        </el-table-column>
         <el-table-column
           v-for="column in selectedColumns"
           :key="column.key || column.dataIndex"
           :prop="column.dataIndex"
-          :label="column.title"
+          :label="keys ? column.key : aliases[column.key] ?? column.title"
           :width="column.width"
           :min-width="column.minWidth || 140"
           :fixed="column.fixed"
           :class-name="column.className"
         >
           <template #default="{ row }">
-            <CommonFields :column="column" :record="row" :fields="fields" />
+            <span v-if="masked.includes(column.key)">{{ conceal(data_dict(column, row, fields)) }}</span>
+            <CommonFields v-else :column="column" :record="row" :fields="fields" />
           </template>
         </el-table-column>
       </el-table>
     </div>
     <template #footer>
+      <div v-if="feedback" role="alert" class="dispatch__error">{{ feedback }}</div>
+      <span v-if="exporting" role="status">正在复验所选记录</span>
       <el-button size="small" @click="handleCancel">取消</el-button>
       <el-button size="small" type="primary" :disabled="loading || loadFailed" :loading="exporting" @click="handleOk">确认</el-button>
     </template>
@@ -64,8 +107,10 @@ import { ElNotification } from "element-plus";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 
 import { findAll, findMatching } from "@/service/base.service";
-import { CsvSheet } from "@/utils/csv";
-import { getExportColumns, selectExportColumns, generateExportData, loadExportRows, selectExportRows } from "@/utils/exportColumns";
+import { data_dict } from "@/utils/dataDict";
+import { artifact, conceal, deliver, headings } from "@/utils/handover";
+import { verifyOutput } from "@/service/export-review";
+import { getExportColumns, selectExportColumns, loadExportRows } from "@/utils/exportColumns";
 
 import CommonFields from "./CommonFields.vue";
 
@@ -75,6 +120,7 @@ const props = defineProps({
     required: true,
     type: String,
   },
+  business: Boolean,
   displayName: { type: String, default: "" },
   tableColumns: {
     type: Array,
@@ -98,18 +144,70 @@ const loading = ref(false);
 const exporting = ref(false);
 const loadFailed = ref(false);
 const dataList = ref([]);
-const selectedRows = ref([]);
 const exportScope = ref("page");
 const selectedColumnKeys = ref([]);
-const tableRef = ref();
 let loadVersion = 0;
+/** 只对动态表启用交接，平台页面沿用已有 CSV 协议。 */
+const names = { csv: "CSV", json: "结构化 JSON", checklist: "清点交接单" };
+const term = ref("");
+const format = ref("csv");
+const keys = ref(false);
+const aliases = ref(Object.create(null));
+const masked = ref([]);
+const chosen = ref(new Set());
+const only = ref(false);
+const part = ref(1);
+const feedback = ref("");
+const options = computed(() => ({ keys: keys.value, aliases: aliases.value, masked: masked.value }));
+const filtered = computed(() => {
+  const word = term.value.trim().toLowerCase();
+  if (!word) return dataList.value;
+  return dataList.value.filter((row) => selectedColumns.value.some((col) =>
+    String(data_dict(col, row, props.fields)).toLowerCase().includes(word)));
+});
+const selectedRows = computed(() => dataList.value.filter((row) => chosen.value.has(row.objectId)));
+const pool = computed(() => only.value ? selectedRows.value : filtered.value);
+const pages = computed(() => Math.max(1, Math.ceil(pool.value.length / 50)));
+const slice = computed(() => pool.value.slice((part.value - 1) * 50, part.value * 50));
+const picked = computed(() => slice.value.filter((row) => chosen.value.has(row.objectId)).length);
+/** @param {number} limit 当前段数。 @returns {void} 条目减少时校正预览段。 */
+watch(pages, (limit) => { part.value = Math.min(limit, part.value); });
+
+/** @returns {void} 重置当前段、选择和错误，不保留当前范围之外的标识。 */
+function clearRows() {
+  chosen.value = new Set();
+  part.value = 1;
+  only.value = false;
+  feedback.value = "";
+}
+/** @returns {void} 业务表的搜索或列变更不可沿用旧选择，平台表没有搜索时保留选择。 */
+watch([term, selectedColumnKeys], () => {
+  if (props.business || term.value) clearRows();
+}, { deep: true });
+/** @returns {void} 查看选择时回第一段。 */
+watch(only, () => { part.value = 1; });
+
+/** @param {object[]} rows 当前预览段或单个预览行。 @param {boolean} include 是否选中。 @returns {void} 仅改变对应行。 */
+function toggle(rows, include) {
+  const next = new Set(chosen.value);
+  for (const row of rows) {
+    if (include) next.add(row.objectId);
+    else next.delete(row.objectId);
+  }
+  chosen.value = next;
+}
+/** @returns {void} 跨所有预览段选择当前完整匹配集。 */
+function pickMatches() { chosen.value = new Set(filtered.value.map((row) => row.objectId)); }
+
 const tableHeight = Math.max(240, Math.min(window.innerHeight * 0.65, 680));
-const exportColumns = computed(() => getExportColumns(props.tableColumns, props.fields));
+const exportColumns = computed(() => getExportColumns(props.tableColumns, props.fields).filter(({ key }) =>
+  !props.business || (!["company", "ACL", "password", "sessionToken", "authData"].includes(key) &&
+    props.fields[key]?.editComponent !== "ElInputPassword")));
 const selectedColumns = computed(() => selectExportColumns(exportColumns.value, selectedColumnKeys.value));
 const allColumnsSelected = computed(() => exportColumns.value.length > 0 && selectedColumns.value.length === exportColumns.value.length);
 
 /**
- * 根据当前状态全选或清空导出字段，不影响已勾选的记录。
+ * 根据当前状态全选或清空导出字段，业务表同步清理关联的行选择。
  * @returns {void} 更新 CSV 字段勾选状态。
  */
 const toggleExportColumns = () => {
@@ -132,8 +230,8 @@ const handleCancel = () => {
 const loadData = async (className) => {
   if (!className) return;
   const version = ++loadVersion;
-  selectedRows.value = [];
-  tableRef.value?.clearSelection?.();
+  clearRows();
+  term.value = "";
   dataList.value = [];
   loadFailed.value = false;
   loading.value = true;
@@ -165,17 +263,8 @@ const changeScope = () => {
 };
 
 /**
- * 接收 Element Plus 表格的选择变化。
- * @param {Array<Record<string, unknown>>} rows 当前选中的记录数组。
- * @returns {void} 保存当前导出选择。
- */
-const handleSelectionChange = (rows) => {
-  selectedRows.value = selectExportRows(rows, dataList.value);
-};
-
-/**
- * 将勾选记录转换为带公式注入防护的 CSV 并下载，成功后自动关闭弹窗。
- * @returns {Promise<void>} 用户未选择记录时显示提示；下载触发后关闭弹窗。
+ * 确认时冻结选中范围、列和输出方式。每段业务记录重验后再生成文件，失效、关闭或取消无下载。
+ * @returns {Promise<void>} 成功关闭弹窗，失败保留可修正输入。明确失权或过期立即清空缓存。
  */
 const handleOk = async () => {
   if (!visible.value || exporting.value || loading.value || loadFailed.value) return;
@@ -188,20 +277,25 @@ const handleOk = async () => {
     return;
   }
   exporting.value = true;
+  feedback.value = "";
+  const version = loadVersion;
+  /** @returns {boolean} 提交仍对应当前打开的弹窗。 */
+  const current = () => visible.value && version === loadVersion;
   try {
-    const { columns, columnData } = generateExportData(
-      selectedRows.value,
-      selectedColumns.value,
-      props.fields
-    );
-    const sheet = new CsvSheet(columns, columnData);
-    sheet.download(`${props.className}.csv`);
+    const rows = selectedRows.value;
+    const columns = props.business ? headings(selectedColumns.value, options.value) : selectedColumns.value;
+    if (props.business && !await verifyOutput(props.className, rows, columns, current)) return;
+    if (!current()) return;
+    deliver(props.className, artifact(rows, columns, props.fields, format.value));
     visible.value = false;
   } catch (error) {
-    ElNotification.error({
-      title: "CSV 下载失败",
-      message: error?.message || "请重试。",
-    });
+    if (!current()) return;
+    if ([401, 403, 404, 409].includes(error?.status) || error?.code === "EXPORT_STALE") {
+      clearRows();
+      dataList.value = [];
+      loadFailed.value = true;
+      feedback.value = "记录、展示列或授权已变化，请关闭并刷新列表";
+    } else feedback.value = error?.message || "复验或下载失败，请重试";
   } finally {
     exporting.value = false;
   }
@@ -213,11 +307,15 @@ const handleOk = async () => {
  * @returns {void} 更新导出状态并按需开始查询。
  */
 watch(
-  () => [props.modelValue, props.className],
+  () => [props.modelValue, props.className, props.appliedQuery, props.tableColumns],
   ([nextVisible]) => {
     visible.value = nextVisible;
     if (nextVisible) {
       exportScope.value = "page";
+      format.value = "csv";
+      keys.value = false;
+      masked.value = [];
+      aliases.value = Object.create(null);
       selectedColumnKeys.value = exportColumns.value.map((column) => column.key);
       void loadData(props.className);
     }
@@ -235,9 +333,8 @@ watch(visible, (nextVisible) => {
     loadVersion += 1;
     loading.value = false;
     loadFailed.value = false;
-    selectedRows.value = [];
+    clearRows();
     dataList.value = [];
-    tableRef.value?.clearSelection?.();
   }
   if (nextVisible !== props.modelValue) emit("update:modelValue", nextVisible);
 });
@@ -269,5 +366,24 @@ onBeforeUnmount(() => { loadVersion += 1; });
 .common-export__table-wrap {
   min-height: 240px;
   overflow: auto;
+}
+.dispatch { margin-bottom: 12px; color: var(--app-text); }
+.dispatch summary { cursor: pointer; color: var(--app-primary); line-height: 2; }
+.dispatch__row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  overflow-wrap: anywhere;
+  margin-bottom: 6px;
+  label { cursor: pointer; }
+  .el-input { min-width: 120px; flex: 1 1 180px; max-width: 340px; }
+  select { padding: 6px; background: var(--app-surface); color: var(--app-ink); }
+}
+.dispatch__fields { max-height: 24vh; overflow: auto; }
+.dispatch__error { color: var(--app-ink); margin: 0 0 6px; }
+@media (max-width: 576px) {
+  .common-export__controls :deep(.el-radio-group) { gap: 4px; }
+  .common-export__controls :deep(.el-radio-button__inner) { border: 1px solid var(--app-border); }
 }
 </style>

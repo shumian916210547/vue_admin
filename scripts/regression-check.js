@@ -200,6 +200,34 @@ async function main() {
   }
   assert.equal(requests.length, start);
   console.log("PASS 跨月与闰日、自然日边界、历史去重与容量、不留行、部分区间和非法清单不发送请求");
+  const handover = loadSource("utils/handover.js", {});
+  const info = { code: { type: "String" }, stock: { type: "Number" }, valid: { type: "Boolean" }, other: { type: "Object" } };
+  const outputCols = ["code", "stock", "valid"].map((key) => ({ key, title: key }));
+  const settings = { masked: ["code"], aliases: { stock: "+盘点" } };
+  const columnsOut = handover.headings(outputCols, settings);
+  assert.throws(() => handover.headings(outputCols, { ...settings, aliases: { code: "stock" } }), /重复/);
+  const sourceOut = [{ code: "abc尾号1234", stock: 0, valid: false, secret: "excluded" }];
+  const typed = handover.artifact(sourceOut, columnsOut, info, "json").content;
+  assert.deepEqual(JSON.parse(typed).rows, [["****1234", 0, false]]);
+  assert(!typed.includes("excluded") && !typed.includes("abc"));
+  assert(handover.artifact(sourceOut, columnsOut, info, "csv").content.includes("'+盘点"));
+  assert.throws(() => handover.artifact(sourceOut, [{ key: "other" }], info, "json"));
+  const versionCalls = [];
+  const { verifyOutput } = loadSource("service/export-review.js", {
+    "@/service/api-client": { request: async ({ data }) => {
+      versionCalls.push(data);
+      return { count: data.limit, data: data.filters[0].value.map((objectId) => ({ objectId, updatedAt: "v1" })) };
+    } },
+  });
+  const sampleRows = Array.from({ length: 1001 }, (_, i) => ({ objectId: "r" + i, updatedAt: "v1", code: "nonsent" }));
+  assert(await verifyOutput("Table", sampleRows, columnsOut, () => true));
+  assert.deepEqual(versionCalls.map((item) => item.limit), [500, 500, 1]);
+  assert(!JSON.stringify(versionCalls).includes("nonsent"));
+  let checks = 0;
+  assert.equal(await verifyOutput("Table", sampleRows, columnsOut, () => ++checks < 2), false);
+  assert.equal(versionCalls.length, 4);
+  await assert.rejects(verifyOutput("Table", [{ objectId: "r1", updatedAt: "changed" }], columnsOut, () => true), { code: "EXPORT_STALE" });
+  console.log("PASS 导出字段投影、标题冲突、公式防护、标量类型与遮盖，1001 行分段、取消和过期中断");
   const all = await service.findAll("RegressionRecord", { active: false, rank: 0 });
   assert.equal(all.length, 1203);
   assert.equal(new Set(all.map((item) => item.objectId)).size, 1203);
