@@ -47,8 +47,14 @@
           <el-button size="small" @click="resetFilters">重置筛选</el-button>
         </div>
         <p class="online-member-page__tip">截至 {{ formatDateTime(snapshot.at) }} · 设备类型来自请求分类。活动可能延长到期时间，请刷新确认。</p>
+        <p v-if="selected.length">限同一成员，最多 20 个。切换筛选会保留已选会话，刷新列表会清空。</p>
         <p v-if="snapshot.limited" role="alert">记录已达显示上限，统计和筛选仅含本次返回的会话。</p>
         <p v-if="filters.user" role="status">仅查看已选成员 <el-button size="small" @click="leaveFocus">返回筛选</el-button></p>
+        <div v-if="selected.length" class="roster__nav" role="status">
+          <span>已选 {{ selected.length }} 个会话，当前页外 {{ outside }} 个</span>
+          <el-button size="small" :disabled="!!acting" @click="selected = []">清除选择</el-button>
+          <el-button size="small" type="danger" :disabled="!!acting" @click="confirming = true">核对选定会话</el-button>
+        </div>
         <nav aria-label="在线会话分页" class="roster__nav">
           <span role="status">{{ matches.length }} 个匹配 · 第 {{ current }} / {{ pages }} 页</span>
           <el-button size="small" :disabled="current <= 1" @click="jump(-1)">上一页</el-button>
@@ -57,6 +63,10 @@
         <div ref="viewport" class="roster__list" tabindex="0" role="region" aria-label="会话明细">
           <article v-for="row in visible" :key="row.objectId">
             <div class="online-member-page__member">
+              <label v-if="snapshot.selection && !row.own" v-auth="['permission:forceLogout', permissions]">
+                <input type="checkbox" v-model="selected" :value="row.objectId" :disabled="cannotSelect(row)" />
+                选择此会话
+              </label>
               <strong>{{ row.name || row.username }}</strong>
               <span>{{ row.username }} {{ row.own ? "· 本人账号" : "" }}</span>
               <span>{{ row.phone || "未登记电话" }}</span>
@@ -89,8 +99,25 @@
       </el-card>
     </div>
 
+    <el-dialog v-model="confirming" title="核对选定会话" width="min(500px,94vw)"
+      :show-close="!acting" :close-on-click-modal="false" :close-on-press-escape="!acting">
+      <div v-if="chosen.length" class="roster__review">
+        <strong>{{ chosen[0].name }}（{{ chosen[0].username }}）</strong>
+        <p>撤销 {{ chosen.length }} 个，保留已载入的其他 {{ chosen[0].instances - chosen.length }} 个会话。不会冻结账号。</p>
+        <ol tabindex="0" aria-label="全部已选">
+          <li v-for="row in chosen" :key="row.objectId">
+            {{ row.deviceInfo }} · 上线 {{ formatDateTime(row.onlineAt) }} · 最近活动 {{ formatDateTime(row.lastSeenAt) }}
+            <el-button size="small" :disabled="!!acting" @click="removeItem(row)">移出</el-button>
+          </li>
+        </ol>
+      </div>
+      <template #footer>
+        <el-button size="small" :disabled="!!acting" @click="confirming = false">返回选择</el-button>
+        <el-button size="small" type="danger" :loading="!!acting" :disabled="chosen.length !== selected.length || !chosen.length" @click="submitSelection">只撤销已选</el-button>
+      </template>
+    </el-dialog>
     <el-dialog
-      v-model="freezeModal.visible"
+      v-model="freezeModal.visible" :show-close="!acting" :close-on-click-modal="false" :close-on-press-escape="!acting"
       title="冻结账号" width="min(480px,94vw)"
       @close="closeFreezeModal"
     >
@@ -104,7 +131,14 @@
             <el-option value="custom" label="自定义时长" />
           </el-select>
         </el-form-item>
-        <el-form-item label="冻结时长" prop="durationMinutes">
+        <label v-if="snapshot?.selection" class="roster__deadline">
+          <input v-model="atTime" type="checkbox" />按恢复时刻冻结
+        </label>
+        <el-form-item v-if="atTime" label="恢复时间（当前设备时区）">
+          <input v-model="deadline" type="datetime-local" aria-label="恢复时间" />
+          <p class="form-item-help">未来一分钟到三十天。确认时刻 {{ untilISO || "未确定" }}</p>
+        </el-form-item>
+        <el-form-item v-else label="冻结时长" prop="durationMinutes">
           <el-input-number
             size="small"
             v-model="freezeForm.durationMinutes"
@@ -119,8 +153,8 @@
         <el-alert type="warning" show-icon title="冻结后，该成员现有会话会立即失效，冻结截止前无法重新登录。" />
       </el-form>
       <template #footer>
-        <el-button size="small" @click="closeFreezeModal">取消</el-button>
-        <el-button size="small" type="primary" :loading="freezeModal.submitting" @click="submitFreeze">确认冻结</el-button>
+        <el-button size="small" @click="closeFreezeModal" :disabled="!!acting">取消</el-button>
+        <el-button size="small" type="primary" :loading="freezeModal.submitting" :disabled="atTime && !untilISO" @click="submitFreeze">确认冻结</el-button>
       </template>
     </el-dialog>
   </section>
@@ -135,6 +169,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue"
 import { Mixins } from "@/mixins";
 import {
   forceLogoutOnlineMember,
+  revokeSelected,
   freezeOnlineMember,
   getOnlineMemberSessions,
 } from "@/service/online-member.service";
@@ -143,6 +178,17 @@ const snapshot = ref(null);
 const viewport = ref(null);
 const current = ref(1);
 const pageSize = 15;
+const selected = ref([]);
+const confirming = ref(false);
+const atTime = ref(false);
+const deadline = ref("");
+/** @returns {string} 严格回读本地分钟，夏令时跳过的时刻不可提交，展示准确的 UTC 目标。 */
+const untilISO = computed(() => {
+  const date = new Date(deadline.value);
+  if (!Number.isFinite(date.getTime())) return "";
+  const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
+  return local.toISOString().slice(0, 16) === deadline.value ? date.toISOString() : "";
+});
 const filters = reactive({ term: "", mode: "all", device: "", user: "" });
 const matches = computed(() => focusRoster(snapshot.value?.entries || [], filters));
 const pages = computed(() => Math.max(1, Math.ceil(matches.value.length / pageSize)));
@@ -151,6 +197,39 @@ let previous;
 let active;
 let disposed = false;
 const acting = ref("");
+const chosen = computed(() => {
+  const ids = new Set(selected.value);
+  return (snapshot.value?.entries || []).filter((row) => ids.has(row.objectId));
+});
+const outside = computed(() => selected.value.length - visible.value.filter((row) => selected.value.includes(row.objectId)).length);
+/** @param {object} row 当前会话行。@returns {boolean} 同一批只能选择同一成员的二十项，允许取消已有选择。 */
+function cannotSelect(row) {
+  return !!acting.value || (!!selected.value.length && chosen.value[0]?.userId !== row.userId) ||
+    (selected.value.length >= 20 && !selected.value.includes(row.objectId));
+}
+/** @param {object} row 复核中的会话。@returns {void} 只移出本次选择，不请求服务端。 */
+function removeItem(row) {
+  selected.value = selected.value.filter((id) => id !== row.objectId);
+  if (!selected.value.length) confirming.value = false;
+}
+/** @returns {Promise<void>} 提交已核对的明确清单。结果未知也只重新读取，不自动重发或替换为账号操作。 */
+async function submitSelection() {
+  const rows = chosen.value;
+  if (acting.value || !rows.length || selected.value.length !== rows.length) return;
+  acting.value = rows[0].userId;
+  try {
+    const result = await revokeSelected(rows[0].userId, rows);
+    if (result?.revokedCount !== rows.length) throw new Error();
+    if (!disposed) ElNotification.success({ title: "在线成员", message: `已撤销选定的 ${rows.length} 个会话` });
+  } catch (error) {
+    if (!disposed) ElNotification.warning({ title: "请核对会话", message: error?.code === "ACTIVITY_CHANGED"
+      ? "会话活动已变化，本次未撤销，请重新选择" : "撤销未确认，请核对列表后再操作" });
+  } finally {
+    confirming.value = false;
+    await reloadOnlineMembers();
+    acting.value = "";
+  }
+}
 /** @returns {void} 清空本页输入和账号聚焦，不发送请求。 */
 function resetFilters() {
   previous = null;
@@ -248,6 +327,8 @@ const reloadOnlineMembers = async () => {
   active?.abort();
   const ticket = new AbortController();
   active = ticket;
+  selected.value = [];
+  confirming.value = false;
   snapshot.value = null;
   current.value = 1;
   loading.value = true;
@@ -271,6 +352,8 @@ const reloadOnlineMembers = async () => {
  * @returns {void} 更新冻结表单并显示弹窗。
  */
 const openFreezeModal = (record) => {
+  atTime.value = false;
+  deadline.value = "";
   Object.assign(freezeForm, {
     userId: record.userId,
     memberLabel: `${record.name || "未命名成员"}（${record.username || "无账号"}）`,
@@ -311,13 +394,19 @@ const submitFreeze = async () => {
     await freezeFormRef.value.validate();
     if (acting.value !== freezeForm.userId || disposed) return;
     freezeModal.submitting = true;
-    await freezeOnlineMember(freezeForm.userId, freezeForm.durationMinutes);
-    ElNotification.success({ title: "在线成员", message: "账号已冻结，现有会话已全部失效。" });
+    if (atTime.value && !untilISO.value) return;
+    const result = await freezeOnlineMember(freezeForm.userId, atTime.value ? untilISO.value : freezeForm.durationMinutes);
+    if (disposed) return;
+    ElNotification.success({ title: "在线成员", message: `账号已冻结至 ${formatDateTime(result.frozenUntil)}，现有会话已失效。` });
     closeFreezeModal();
     await reloadOnlineMembers();
   } catch (error) {
     if (error?.errorFields) return;
-    ElNotification.error({ title: "冻结失败", message: error?.message || "账号未能冻结，请稍后重试。" });
+    if (disposed || !freezeModal.submitting) return;
+    if (error?.status === 400) return ElNotification.warning({ title: "请检查时长", message: error.message });
+    ElNotification.warning({ title: "冻结结果未确认", message: "请核对账号状态和剩余会话，不要重复提交。" });
+    closeFreezeModal();
+    await reloadOnlineMembers();
   } finally {
     freezeModal.submitting = false;
     acting.value = "";
@@ -333,11 +422,14 @@ const handleForceLogout = async (record) => {
   if (acting.value || !snapshot.value || !visible.value.includes(record)) return;
   acting.value = record.userId;
   try {
-    await forceLogoutOnlineMember(record.userId);
-    ElNotification.success({ title: "在线成员", message: `成员“${record.name || "未命名成员"}”已强制下线。` });
+    const result = await forceLogoutOnlineMember(record.userId);
+    if (disposed) return;
+    ElNotification.success({ title: "在线成员", message: `成员“${record.name || "未命名成员"}”已撤销 ${result.revokedCount} 个会话。` });
     await reloadOnlineMembers();
   } catch (error) {
-    ElNotification.error({ title: "强制下线失败", message: error?.message || "会话未能撤销，请稍后重试。" });
+    if (disposed) return;
+    ElNotification.warning({ title: "下线结果未确认", message: "可能已有会话下线，请核对剩余会话。" });
+    await reloadOnlineMembers();
   } finally {
     acting.value = "";
   }
@@ -417,6 +509,12 @@ onBeforeUnmount(() => {
   overflow: auto;
   p { margin: 0; }
 }
+.roster__review {
+  overflow-wrap: anywhere;
+  ol { padding: 0 0 0 22px; max-height: 36vh; overflow: auto; }
+  li { line-height: 1.8; margin: 8px 0; }
+}
+.roster__deadline { display: block; margin-bottom: 10px; }
 .roster__nav, .roster__filters { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .roster__nav span { margin-right: auto; }
 .roster__filters {

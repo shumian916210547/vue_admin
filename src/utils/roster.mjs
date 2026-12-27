@@ -15,7 +15,7 @@ export function roster(payload, fallback = Date.now()) {
     accounts.set(row.userId, (accounts.get(row.userId) || 0) + 1);
   }
   return {
-    at, limited: payload.limited === true, size: accounts.size,
+    at, selection: payload.selection === true, limited: payload.limited === true, size: accounts.size,
     devices: [...new Set(sessions.map((row) => row.deviceInfo))].sort(),
     entries: sessions.map((row) => {
       const left = Date.parse(row.expiresAt) - at;

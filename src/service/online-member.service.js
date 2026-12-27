@@ -23,7 +23,7 @@ export const forceLogoutOnlineMember = (userId) =>
 /**
  * 冻结目标成员并撤销其所有在线会话。
  * @param {string} userId 目标成员 objectId。
- * @param {number} durationMinutes 冻结时长，单位为分钟。
+ * @param {number | string} durationMinutes 分钟整数，或选择的 UTC ISO 恢复时间。
  * @returns {Promise<{userId: string, frozenUntil: string}>} 冻结截止时间。
  * @throws {Error} CSRF、权限或冻结时长校验失败时抛出统一错误。
  */
@@ -31,5 +31,15 @@ export const freezeOnlineMember = (userId, durationMinutes) =>
   request({
     method: "post",
     url: `/online-members/${encodeURIComponent(userId)}/freeze`,
-    data: { durationMinutes },
+    data: typeof durationMinutes === "string" && durationMinutes.includes("T") ? { until: durationMinutes } : { durationMinutes },
   });
+
+/**
+ * @param {string} userId 已选成员。@param {object[]} sessions 列表中同一人至多二十个已确认的会话。
+ * @returns {Promise<{revokedCount:number}>} 只提交登记标识和读到的活动时间。拒绝、冲突或断网均不改用整账号撤销。
+ */
+export const revokeSelected = (userId, sessions) => request({
+  method: "post",
+  url: `/online-members/${encodeURIComponent(userId)}/revoke-selection`,
+  data: { sessions: sessions.map(({ objectId, lastSeenAt }) => ({ objectId, lastSeenAt })) },
+});
