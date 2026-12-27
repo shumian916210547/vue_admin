@@ -1,5 +1,5 @@
 import { data_dict } from "@/utils/dataDict";
-import { CsvSheet } from "@/utils/csv";
+import { CsvSheet, escapeCell } from "@/utils/csv";
 
 /**
  * @param {object[]} columns 显式选择的有序列。
@@ -53,6 +53,40 @@ export function cell(col, row, fields, typed) {
 function line(value) { return String(value ?? "").replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]/gu, " "); }
 
 /**
+ * @param {object[]} rows 已选择的原行。 @param {object[]} columns 当前交付标题与遮盖。
+ * @param {object} fields 页面字段类型。 @param {string} format 交付格式。
+ * @param {string[]} required 必填列。 @param {string[]} identity 组成唯一标识的 1–3 列，空数组关闭。
+ * @returns {void} 按文件最终格式比较标识，空值或首处碰撞抛出选中行序号，不回显单元格。无网络和持久化。
+ */
+export function inspectDelivery(rows, columns, fields, format, required, identity) {
+  const heading = (value) => format === "csv" ? escapeCell(value) : format === "checklist" ? line(value) : value;
+  if (new Set(columns.map(col => heading(col.title))).size !== columns.length) throw new Error("转义后的标题重复，请调整别名");
+  if (!required.length && !identity.length) return;
+  const byKey = new Map(columns.map(col => [col.key, col]));
+  const keys = [...new Set([...required, ...identity])];
+  if (identity.length > 3 || keys.some(key => !byKey.has(key))) throw new Error("请核对校验列，标识最多三列");
+  const seen = new Map();
+  let size = 0;
+  for (const [index, row] of rows.entries()) {
+    const values = [];
+    for (const key of keys) {
+      const col = byKey.get(key);
+      const value = cell(col, row, fields, format === "json");
+      if (row[key] == null || (typeof row[key] === "string" && !row[key].trim()) || value == null || !String(value).trim()) {
+        throw new Error(`所选第 ${index + 1} 行缺少 ${col.title}`);
+      }
+      if (identity.includes(key)) values.push(heading(value));
+    }
+    if (!identity.length) continue;
+    const text = JSON.stringify(values);
+    size += text.length;
+    if (size > 4000000) throw new Error("标识合计过长，请缩小范围");
+    if (seen.has(text)) throw new Error(`交付标识重复，所选第 ${seen.get(text)}、${index + 1} 行，请核对遮盖或组成列`);
+    seen.set(text, index + 1);
+  }
+}
+
+/**
  * @param {object[]} rows 按源顺序确认的行。
  * @param {object[]} columns 已验证输出列。
  * @param {object} fields 当前字段。
@@ -60,6 +94,7 @@ function line(value) { return String(value ?? "").replace(/[\x00-\x1f\x7f-\x9f\u
  * @returns {{content:string,ext:string,mime:string}} 仅导出明示的投影。CSV 复用公式转义，清点单为无脚本纯文本。
  */
 export function artifact(rows, columns, fields, format) {
+  inspectDelivery(rows, columns, fields, format, [], []);
   const values = rows.map((row) => columns.map((col) => cell(col, row, fields, format === "json")));
   if (format === "json") {
     const meta = columns.map(({ key, title, mask }) => ({ key, title, type: mask ? "String" : fields[key].type, masked: mask }));
