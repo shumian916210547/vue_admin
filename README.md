@@ -68,7 +68,7 @@
 
 - Node.js 24.24.0 或更高的 24.x
 - 已运行的 `admin_server`（默认 `http://localhost:3000`）
-- 可选：高德地图 Web JS API Key；天气功能默认使用公开无密钥服务，可按企业网络策略更换。
+- 可选：高德地图 Web JS API Key；天气示例使用有用途限制的公开端点，生产环境请先核对[服务条款与关闭办法](docs/SYSTEM_USAGE.md#23-首页天气与位置服务配置)。
 
 ```powershell
 Copy-Item .env.example .env.local
@@ -558,6 +558,14 @@ POST /api/account/desk 的 taskBatch 指令沿用企业、本人、页面范围�
 ## 首页外部服务边界
 
 2026-12-27 PST。登录和刷新概览不会触发天气、设备定位、IP 城市或地图请求。选择位置来源后点「查询天气」，仅本次使用指定方式，失败不自动切换。默认城市只使用配置，设备或 IP 返回的坐标取到小数点后两位才发送给天气服务，仍可能指向较小区域。服务方可见访问 IP。设备权限由浏览器管理，清除结果或取消不能收回已经发出的请求。观测时间按来源当地时间标注。
+
+**示例服务的使用限制**（2026-12-27 PST 查阅）。[Open-Meteo Free API](https://open-meteo.com/en/terms) 仅限非商业用途。[ipapi.co 免费试用](https://ipapi.co/pricing/) 仅供测试与开发，不可用于生产。上线前重新核对服务条款、数据处理、网络出口及配额。无密钥访问不代表获得商业授权。
+
+未选定合规供应商时，请在 Web 的 `config.js` 中显式设置 `weather.enabled`、`weather.allowIp`、`weather.allowDevice` 和 `mapEnabled` 为布尔值 `false`。保留站点自身的同源 API 设置。需要服务时，逐项启用已批准的端点或经批准的受控网关，并在服务端保管供应商密钥。浏览器中公开的 `config.js`、打包代码和 URL 都不得含服务端密钥。网关仍须满足上游使用条款。
+
+这些开关适用于 Web #89 起的主干。Web v0.13.0 及更早版本没有这套保护，可能自动发起请求。升级前和回退时请在网络出口限制外连，旧标签页也应纳入检查。
+
+[关闭外部服务的 Web 示例](docs/config.restricted.example.js) 供比对。将审核后的配置作为站点 `/config.js` 发布，保留自有设置。用新浏览器确认该文件返回 200 且未沿用缓存，检查从登录、刷新概览到打开业务表和导出过程中没有外部天气、定位或地图请求。
 
 企业可在 Web 的 config.js 设 weather.enabled 或 mapEnabled 为 false 关闭相应卡片，或只关闭 weather.allowDevice、weather.allowIp 以限制位置来源。天气端点只支持公开 HTTPS 或同源 HTTP，不携带登录凭据和来源页，不跟随重定向。原来依赖认证或跳转的网关应调整。界面开关不能替代网络出口管控。使用「加载地图」才会按配置访问高德，需自行审查第三方脚本和密钥范围。
 

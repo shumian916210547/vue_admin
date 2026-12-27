@@ -5,7 +5,11 @@ window.__SHUMIAN_CONFIG__ = Object.freeze({
   dashboardUrl: "",
   mapKey: "",
   mapEnabled: true,
-  // 默认使用无密钥天气服务的北京坐标。企业部署可改为本地城市或受控天气网关地址。
+  // 示例使用北京坐标。2026-12-27 PST 查阅的托管服务限制如下。
+  // Open-Meteo Free API 仅限非商业用途 https://open-meteo.com/en/terms
+  // ipapi.co 免费试用仅供开发测试，禁止用于生产 https://ipapi.co/pricing/
+  // 未获准使用时请关闭 weather.enabled、allowIp、allowDevice 和 mapEnabled。
+  // 可使用获批准的受控网关。供应商密钥只留在服务端。见 docs/config.restricted.example.js。
   weather: {
     enabled: true,
     allowDevice: true,
