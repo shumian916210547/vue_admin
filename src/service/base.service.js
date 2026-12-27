@@ -223,7 +223,7 @@ const fieldValue = (field, value) => {
 /**
  * 按 Schema 创建业务记录，Pointer 和 Date 沿用统一编码，成功后通知用户。
  * @param {{className: string, fields: object, params: object, inline?: boolean}} input 必填，目标表、字段元数据及已校验表单值。
- * @returns {Promise<void>} inline 模式由表单提示，其他错误由 Capture 提示并向调用方抛出。
+ * @returns {Promise<object|undefined>} 仅业务表成功时返回标识及原始版本。inline 模式由表单提示，其他错误由 Capture 提示并向调用方抛出。
  */
 export const InsertRow = async ({ className, fields, params, inline }) => {
   const Table = Parse.Object.extend(className);
@@ -238,7 +238,10 @@ export const InsertRow = async ({ className, fields, params, inline }) => {
       objectId: sessionStorage.getItem("companyId"),
     });
   }
-  if (inline) { await table.save(); return; }
+  if (inline) {
+    const saved = await table.save();
+    return { id: saved.id, version: saved.get("updatedAt") };
+  }
   return await Capture(table.save()).then((success) => {
     ElNotification.success({
       title: sessionStorage.getItem("pageName"),
@@ -253,7 +256,7 @@ export const InsertRow = async ({ className, fields, params, inline }) => {
 /**
  * 携带版本时直接提交差量，不额外读回整行。无版本沿用原查询流程，避免回传无关只读属性或覆盖其他用户更新。
  * @param {{className: string, fields: object, params: {objectId: string}, ifUpdatedAt?:string}} input 必填，目标类、字段和含记录 ID 的表单值。
- * @returns {Promise<void>} 有版本时由表单提示结果，其他错误由 Capture 提示并抛出。
+ * @returns {Promise<object|undefined>} 版本写入成功时提供标识和版本。由表单提示结果，其他错误由 Capture 提示并抛出。
  */
 export const UpdateById = async ({ className, fields, params, ifUpdatedAt }) => {
   const Record = Parse.Object.extend(className);
@@ -272,7 +275,10 @@ export const UpdateById = async ({ className, fields, params, ifUpdatedAt }) => 
     });
   }
   const save = table.save({ ifUpdatedAt, fields: Object.keys(params).filter((key) => key !== "objectId") });
-  if (ifUpdatedAt) { await save; return; }
+  if (ifUpdatedAt) {
+    const saved = await save;
+    return { id: saved.id, version: saved.get("updatedAt") };
+  }
   return await Capture(save).then((success) => {
     ElNotification.success({
       title: sessionStorage.getItem("pageName"),

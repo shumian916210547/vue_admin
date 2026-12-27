@@ -32,6 +32,8 @@
         <el-button v-if="failure.retry" size="small" :disabled="tableLoading" @click="retryQuery">重试这次查询</el-button>
       </div>
       <p v-if="notice" role="status" class="page-notice">{{ notice }}</p>
+      <SaveHistory v-if="personalViews" ref="historyPanel" :name="className" :columns="visibleColumns"
+        :fields="fields" :rows="tableData" :locked="tableLoading || saving || deleting" />
       <TableViews
         v-if="personalViews && (workspace || viewError)" :class-name="className" :workspace="workspace" :error="viewError"
         :columns="tableColumns" :fields="fields" :layout="appearance" :query="appliedQuery" :busy="tableLoading"
@@ -97,6 +99,7 @@ import IntakePanel from "@/components/IntakePanel.vue";
 import RecordAnalysis from "@/components/RecordAnalysis.vue";
 import ReportPanel from "@/components/ReportPanel.vue";
 import CommonTable from "@/components/CommonTable.vue";
+import SaveHistory from "@/components/SaveHistory.vue";
 import CommonForm from "@/components/CommonForm.vue";
 import CommonPreview from "@/components/commonPreview.vue";
 import {
@@ -218,6 +221,10 @@ const tableData = ref([]);
 const tableLoading = ref(false);
 const editor = ref();
 const notice = ref("");
+const historyPanel = ref(null);
+// 已确认的写入不因后续读取失败而重发。旧页在刷新失败后不再作为可操作的数据源。
+let pendingRefresh = false;
+let disposed = false;
 const failure = ref(null);
 const saveError = ref("");
 /** @param {Error} error 写请求异常。 @returns {string} 仅展示已知错误，未知结果不鼓励盲目重试。 */
@@ -231,7 +238,7 @@ const saving = ref(false);
 const deleting = ref(false);
 /** 递增请求序号使最后发出的查询拥有提交结果的权限；卸载后也不再更新状态。 */
 let loadVersion = 0;
-onBeforeUnmount(() => { loadVersion += 1; });
+onBeforeUnmount(() => { disposed = true; loadVersion += 1; });
 
 /**
  * 按当前统一分页与筛选状态加载业务表数据。成功加载不再提示“数据获取成功”，避免翻页、筛选时
@@ -256,13 +263,21 @@ const loadData = async (query) => {
       queryState.current = lastPage;
       return await loadData(queryState);
     }
+    if (pendingRefresh && props.personalViews) {
+      notice.value = notice.value.split("。列表尚未刷新")[0];
+      pendingRefresh = false;
+    }
     appliedQuery.value = submitted;
     tableData.value = records;
     return true;
   } catch (error) {
     if (version !== loadVersion) return;
     const denied = [401, 403, 404].includes(error.status);
-    if (denied && props.personalViews) {
+    if (denied && props.personalViews) historyPanel.value?.clear();
+    if ((denied || pendingRefresh) && props.personalViews) {
+      if (pendingRefresh && !notice.value.includes("列表尚未刷新")) {
+        notice.value += "。列表尚未刷新，请重查，勿重复写入";
+      }
       appliedQuery.value = null;
       tableData.value = [];
       queryState.total = 0;
@@ -374,7 +389,11 @@ const handleDelete = async (arg) => {
       return;
     }
     await removeById({ objectId: arg.objectId, className: props.className, ifUpdatedAt: props.personalViews ? arg.updatedAt : undefined });
-    if (props.personalViews) notice.value = "已删除记录";
+    if (disposed) return;
+    if (props.personalViews) {
+      notice.value = "已删除记录";
+      pendingRefresh = true;
+    }
     await loadData(queryState);
   } catch (error) {
     if (props.personalViews) notice.value = writeMessage(error);
@@ -394,10 +413,11 @@ const handleOk = async (arg, options = {}) => {
   if (saving.value) return;
   saving.value = true;
   saveError.value = "";
+  let receipt;
   try {
     switch (formModal.type) {
       case "add":
-        await InsertRow({
+        receipt = await InsertRow({
           inline: props.personalViews,
           className: props.className,
           params: arg,
@@ -405,7 +425,7 @@ const handleOk = async (arg, options = {}) => {
         });
         break;
       case "edit":
-        await UpdateById({
+        receipt = await UpdateById({
           ifUpdatedAt: options.version,
           className: props.className,
           params: Object.assign({}, { objectId: editState.objectId }, arg),
@@ -415,12 +435,14 @@ const handleOk = async (arg, options = {}) => {
       default:
         break;
     }
-    if (options.again && formModal.type === "add") editor.value?.continueEntry();
-    else {
-      formModal.show = false;
-      if (props.personalViews) notice.value = formModal.type === "add" ? "已新增记录" : "已保存修改";
+    if (disposed) return;
+    if (props.personalViews) {
+      notice.value = formModal.type === "add" ? "已新增记录" : "已保存修改";
+      pendingRefresh = true;
+      historyPanel.value?.record(receipt, formModal.type);
     }
-    if (props.personalViews) notice.value = "已删除记录";
+    if (options.again && formModal.type === "add") editor.value?.continueEntry();
+    else formModal.show = false;
     await loadData(queryState);
   } catch (error) {
     if (props.personalViews) notice.value = writeMessage(error);
@@ -502,7 +524,7 @@ async function restoreView(item) {
   const loaded = await loadData(queryState);
   if (version !== loadVersion) return;
   if (!loaded) {
-    Object.assign(queryState, previous, { sort: previous.sort, exact: previous.exact });
+    Object.assign(queryState, previous, { sort: previous.sort, exact: previous.exact, total: appliedQuery.value ? previous.total : 0 });
     return;
   }
   draft.value = deepClone(where);
