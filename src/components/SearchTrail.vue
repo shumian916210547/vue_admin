@@ -21,6 +21,9 @@
       <div v-for="key in Object.keys(active.where)" :key="key" class="trail__line">
         <span>{{ describe(key, active) }}</span>
         <el-button size="small" :aria-label="'移除条件' + title(key)" @click="patch(key, null)">只从草稿移除</el-button>
+        <ListCoverage v-if="opened && choices.includes(key) && fields[key].type === 'String' && Array.isArray(active.where[key])"
+          :field="key" :query="query" :title="title(key)" :busy="busy"
+          @subset="patch(key, { where: { [key]: $event }, exact: {} })" />
       </div>
       <p v-if="!Object.keys(active.where).length">没有生效的筛选</p>
       <p>{{ orderText(active) }}</p>
@@ -63,6 +66,7 @@
 
 <script setup>
 import { computed, ref, watch } from "vue";
+import ListCoverage from "@/components/ListCoverage.vue";
 import { deepClone } from "@/utils/utils";
 import { checkpoint, identity, remember, changedFilters, patchFilter } from "@/utils/lookup";
 

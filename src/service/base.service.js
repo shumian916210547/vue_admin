@@ -364,6 +364,19 @@ export const readAnalysis = async (query, columns, { signal, verifyRevision } = 
 };
 
 /**
+ * @param {object} query 最近成功的业务查询。 @param {string} field 仍可见的清单列。
+ * @param {AbortSignal} signal 对话框关闭或切换时取消。
+ * @returns {Promise<object>} 按原条件重新鉴权，仅获取有序计数与时间。错误或取消交给面板处理。
+ */
+export const readCoverage = async (query, field, signal) => {
+  const table = buildListQuery(query);
+  return request({
+    method: "POST", url: "/data/analysis/coverage", signal,
+    data: { className: query.className, columns: [field], filters: table.filters.filter((item) => item.field !== "company"), sort: table.sort },
+  });
+};
+
+/**
  * @param {object} query 列表最后成功提交的条件。 @param {string} action 固定的导入或检查操作。
  * @param {object} payload 操作参数，仅检查已有数据时自动附带列表条件。 @returns {Promise<object>} 业务结果，失败交给调用方。
  */
