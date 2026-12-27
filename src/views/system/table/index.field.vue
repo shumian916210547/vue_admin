@@ -559,7 +559,7 @@ const state = {
     isSole: false,
   },
   componentOption: {
-    placeholder: "请输入内容",
+    placeholder: "",
     disabled: false,
     allowClear: false,
     mode: "combobox",

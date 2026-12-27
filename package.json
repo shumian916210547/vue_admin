@@ -1,6 +1,6 @@
 {
   "name": "backstage_management_system",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Vue 3 low-code admin frontend with schema-driven CRUD, RBAC, multi-tenant organization scopes and Element Plus.",
   "private": true,
   "author": "shumian",

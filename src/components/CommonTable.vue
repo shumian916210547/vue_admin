@@ -2,7 +2,13 @@
   <section class="common-table list-page">
     <div class="common-table__top list-page__top">
       <slot name="top"></slot>
-      <el-form ref="form" class="common-table__filters" :model="where" size="small" @submit.prevent>
+      <div v-if="props.appliedQuery" class="common-table__mobile-tools">
+        <el-button :aria-expanded="!collapsed" @click="collapsed = !collapsed">
+          {{ collapsed ? "展开筛选" : "收起筛选" }} · {{ activeFilters }} 项
+        </el-button>
+        <el-button v-if="collapsed" :disabled="!hasExportColumns || tableLoading" @click="openExport">导出</el-button>
+      </div>
+      <el-form ref="form" :class="{ 'common-table__filters--collapsed': collapsed }" class="common-table__filters" :model="where" size="small" @submit.prevent>
         <el-row :gutter="16" class="common-table__filter-row">
           <el-col :xs="24" :lg="5" class="common-table__create-action">
             <el-button
@@ -163,7 +169,7 @@
             </template>
           </el-table-column>
           <el-table-column
-            v-for="column in tableColumns"
+            v-for="column in renderedColumns"
             :key="column.key || column.dataIndex"
             :prop="column.dataIndex"
             :label="column.title"
@@ -258,6 +264,7 @@
 import { computed, reactive, ref, watch } from "vue";
 import { ElNotification } from "element-plus";
 
+import { getCurrentAuthContext } from "@/service/parse-client";
 import { Mixins } from "@/mixins";
 import { findAll } from "@/service/base.service";
 import { normalizeEditComponent } from "@/utils/element";
@@ -327,9 +334,15 @@ const where = computed(() => props.queryVal);
 const form = ref();
 const exact = ref(Object.create(null));
 const order = ref("");
+const collapsed = ref(false);
+/** 只计算本次查询生效的条件，保留零值和布尔 false，不把空区间计入。 */
+const activeFilters = computed(() => Object.values(props.appliedQuery?.where || {}).filter((value) =>
+  [value].flat().some((part) => part !== null && part !== "" && part !== undefined)
+).length);
 /** @param {object|null} state 父级已查询成功的个人视图条件。 @returns {void} 仅恢复时同步，翻页不覆盖草稿。 */
 function syncControls(state) {
   if (!state) return;
+  collapsed.value = true;
   exact.value = { ...state.exact };
   order.value = state.sort ? `${state.sort.field}:${state.sort.direction}` : "";
 }
@@ -364,6 +377,17 @@ const exportMap = reactive({ show: false });
 const hasExportColumns = computed(() => getExportColumns(props.tableColumns, props.fields).length > 0);
 const { queryPermission, getFilterField } = Mixins();
 const permissions = await queryPermission();
+/** 只读用户不占用空操作列。短列表可在手机上同时看到三个核心字段。 */
+const renderedColumns = computed(() => {
+  const actions = ["preview", "edit", "remove"];
+  if (props.innerContainerTitle) actions.push("insertChildren");
+  if (getCurrentAuthContext()?.isAdmin || actions.some((action) => permissions.includes("permission:" + action))) {
+    return props.tableColumns;
+  }
+  return props.tableColumns.filter((column) => column.key !== "operation").map((column) => ({
+    ...column, minWidth: column.width ? column.minWidth : 108,
+  }));
+});
 
 /**
  * 读取并规范化筛选字段的编辑组件标识，确保历史 Schema 使用 Element Plus 控件。
@@ -635,7 +659,11 @@ const showPagination = computed(() =>
   }
 }
 
+.common-table__mobile-tools { display: none; }
+
 @media (max-width: 576px) {
+  .common-table__mobile-tools { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+  .common-table__filters--collapsed { display: none; }
   .common-table__filters {
     padding: 12px;
   }

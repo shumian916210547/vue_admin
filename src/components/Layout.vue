@@ -108,6 +108,7 @@
 
     <template #layout-header-right>
       <div class="header-actions">
+        <DeskSearch />
         <!-- 主题配置 -->
         <el-tooltip content="主题配置" placement="bottom">
           <button
@@ -369,7 +370,9 @@
 <script setup>
 import { ElNotification } from "element-plus";
 import { Loading } from "@element-plus/icons-vue";
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
+import DeskSearch from "@/components/DeskSearch.vue";
+import { useDesk } from "@/service/desk";
+import { computed, provide, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 
 import { Mixins } from "@/mixins/index";
@@ -454,6 +457,7 @@ systemOptions.colorPreset = getThemePreset(systemOptions.colorPreset).key;
 if (!LayoutComponents[systemOptions.layout]) systemOptions.layout = "TopLayout";
 const themeColorValues = computed(() => getEffectiveThemeColors(systemOptions));
 const modules = computed(() => store.getters["GET_MODULES"]);
+provide("desk", useDesk(modules, route));
 const isFullScreen = ref(false);
 let saveTimer = null;
 let isSavingSystemOptions = false;
