@@ -32,12 +32,14 @@ const hasFilterValue = (value) =>
  * 按 BFF 每页 500 条上限完整读取选项/导出数据，保留 false、0 筛选；授权始终由服务端执行。
  * @param {string} className 必填，Parse 类名。
  * @param {Record<string, unknown>} [where] 可选，精确筛选；默认当前企业的兼容条件。
+ * @param {Function} [checkpoint] 每页通过完整性检查后等待。返回 false 中止，不交付部分数据。
  * @returns {Promise<Array<Record<string, unknown>>>} 完整记录数组。
  * @throws {Error} 任一分页请求失败或超过服务端可分页范围时抛出，避免把截断数据当作完整导出。
  */
 export const findAll = async (
   className,
-  where = { company: sessionStorage.getItem("companyId") }
+  where = { company: sessionStorage.getItem("companyId") },
+  checkpoint,
 ) => {
   const table = new Parse.Query(className == "_User" ? Parse.User : className);
   Object.keys(where).forEach((key) => {
@@ -53,15 +55,16 @@ export const findAll = async (
   table.limit(500);
   table.descending("createdAt,objectId");
   table.includeAll();
-  return collectPages(table);
+  return collectPages(table, checkpoint);
 };
 
 /**
  * 对全量和已筛选的导出复用相同的分页完整性检查，拒绝无 ID、重复行或总数变化。
  * @param {Parse.Query} table 已构造筛选与稳定排序的查询，服务端负责重新授权每一页。
+ * @param {Function} [checkpoint] 接收已完成和总行数，在读取下一页前等待继续或停止。
  * @returns {Promise<object[]>} 连续读取 500 行一页，失败抛错且不返回部分结果。
  */
-const collectPages = async (table) => {
+const collectPages = async (table, checkpoint) => {
   const records = [];
   const seen = new Set();
   let offset = 0;
@@ -88,6 +91,7 @@ const collectPages = async (table) => {
       records.push(item.toJSON());
     }
     offset += result.data.length;
+    if (checkpoint && !await checkpoint(offset, expectedCount)) throw new Error("已停止读取，未交付部分数据");
     if (offset === expectedCount) return records;
     if (offset > 100000) throw new Error("数据超过可导出范围，请缩小数据范围后重试。");
   }
@@ -157,11 +161,12 @@ const buildListQuery = (query, where = {}) => {
 /**
  * 导出最近一次成功查询的全部匹配行，重新向 BFF 申请授权，禁止丢失条件后回退至全量。
  * @param {object} query 必填，已提交的列表快照，不读取编辑中表单。
+ * @param {Function} [checkpoint] 可选的导出进度与取消回调，返回 false 则中止整批。
  * @returns {Promise<object[]>} 稳定排序的匹配记录，服务端或分页异常时抛错。
  */
-export const findMatching = async (query) => {
+export const findMatching = async (query, checkpoint) => {
   if (!query?.className) throw new Error("请先完成列表查询。");
-  return collectPages(buildListQuery(query).limit(500));
+  return collectPages(buildListQuery(query).limit(500), checkpoint);
 };
 
 /**

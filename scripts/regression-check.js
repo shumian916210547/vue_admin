@@ -241,6 +241,15 @@ async function main() {
   assert(requests[0].data.filters.some((item) => item.field === "active" && item.value === false));
   assert(requests[0].data.filters.some((item) => item.field === "rank" && item.value === 0));
   console.log("PASS 超过 500 条的选项/导出完整分页，保留 false 与 0");
+  const attempts = requests.length;
+  const progress = [];
+  await assert.rejects(service.findAll("RegressionRecord", {}, (rows, count) => {
+    progress.push([rows, count]);
+    return false;
+  }), /已停止/);
+  assert.deepEqual(progress, [[500, 1203]]);
+  assert.equal(requests.length - attempts, 1);
+  console.log("PASS 1203 条完整读取三页，停止一次只发首批请求，不返回部分数据");
   for (const mode of ["missing", "changed", "duplicate", "invalid-id", "invalid-count"]) {
     paginationError = mode;
     await assert.rejects(service.findAll("RegressionRecord"), /服务器返回|分页数据/);

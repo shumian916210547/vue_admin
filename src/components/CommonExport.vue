@@ -21,6 +21,12 @@
           {{ column.title }}
         </el-checkbox>
       </el-checkbox-group>
+      <div class="export-progress" v-if="loading && exportScope !== 'page'">
+        <span role="status">{{ waiting ? "已暂停" : pause ? "本页结束后暂停" : "正在读取" }} · {{ progress }}</span>
+        <el-button size="small" @click="togglePause">{{ pause ? "继续读取" : "暂停读取" }}</el-button>
+        <el-button size="small" @click="stop">停止读取</el-button>
+      </div>
+      <span v-if="stopped" role="status">已停止，未保留部分结果</span>
       <el-button v-if="loadFailed && !feedback" size="small" type="primary" @click="loadData(className)">重新加载</el-button>
     </div>
     <section v-if="business || pages > 1" class="dispatch">
@@ -56,7 +62,15 @@
           </div>
         </div>
       </details>
+      <div v-if="business && filtered.length && !only" class="dispatch__row">
+        <label>匹配序号 <input v-model="start" aria-label="起始序号" type="number" min="1" :max="filtered.length" :disabled="exporting" /></label>
+        <label>到 <input v-model="end" aria-label="截止序号" type="number" min="1" :max="filtered.length" :disabled="exporting" /></label>
+        <el-button size="small" :disabled="exporting" @click="chooseRange(true)">选入区间</el-button>
+        <el-button size="small" :disabled="exporting" @click="chooseRange(false)">移出区间</el-button>
+      </div>
       <div v-if="pages > 1" class="dispatch__row">
+        <label>跳到第 <input v-model="jump" aria-label="预览段号" type="number" :disabled="exporting" min="1" :max="pages" @keydown.enter.prevent="goPart" /> 段</label>
+        <el-button size="small" :disabled="exporting" @click="goPart">跳转</el-button>
         <el-button size="small" :disabled="part === 1 || exporting" @click="part--">上一段</el-button>
         <span>预览 {{ part }} / {{ pages }}</span>
         <el-button size="small" :disabled="part >= pages || exporting" @click="part++">下一段</el-button>
@@ -155,6 +169,48 @@ const dataList = ref([]);
 const exportScope = ref("page");
 const selectedColumnKeys = ref([]);
 let loadVersion = 0;
+const pause = ref(false), waiting = ref(false), progress = ref("等待首批"), stopped = ref(false);
+const start = ref(""), end = ref(""), jump = ref("");
+let resume = null;
+/** @returns {void} 释放等待中的旧任务，调用者先变更版本防止旧任务继续。 */
+function release() {
+  pause.value = waiting.value = false;
+  resume?.();
+  resume = null;
+}
+/** @returns {void} 暂停在当前请求结束时生效，不取消已发送的请求。 */
+function togglePause() {
+  if (pause.value) release();
+  else pause.value = true;
+}
+/** @returns {void} 中止下一页，清空当前预览和选择，允许从第一页重查。 */
+function stop() {
+  ++loadVersion;
+  release();
+  loading.value = false;
+  stopped.value = loadFailed.value = true;
+  clearRows();
+  dataList.value = [];
+}
+/** @param {boolean} include 是否选入。 @returns {void} 对当前筛选顺序的闭区间增减选择。不依赖跨页行号作为业务标识。 */
+function chooseRange(include) {
+  if (exporting.value || only.value) return;
+  if (![start.value, end.value].every(Number.isSafeInteger) || start.value < 1 || end.value < start.value || end.value > filtered.value.length) {
+    feedback.value = "请按当前匹配条数填写有效的起止序号";
+    return;
+  }
+  toggle(filtered.value.slice(start.value - 1, end.value), include);
+}
+/** @returns {void} 按当前预览集合跳转，非法值不移动。 */
+function goPart() {
+  if (exporting.value) return;
+  if (!Number.isSafeInteger(jump.value) || jump.value < 1 || jump.value > pages.value) {
+    feedback.value = "请填写有效的预览段号";
+    return;
+  }
+  part.value = jump.value;
+  feedback.value = "";
+}
 /** 只对动态表启用交接，平台页面沿用已有 CSV 协议。 */
 const names = { csv: "CSV", json: "结构化 JSON", checklist: "清点交接单" };
 const term = ref("");
@@ -183,6 +239,7 @@ watch(pages, (limit) => { part.value = Math.min(limit, part.value); });
 
 /** @returns {void} 重置当前段、选择和错误，不保留当前范围之外的标识。 */
 function clearRows() {
+  start.value = end.value = jump.value = "";
   chosen.value = new Set();
   part.value = 1;
   only.value = false;
@@ -281,6 +338,19 @@ const handleCancel = () => {
 const loadData = async (className) => {
   if (!className) return;
   const version = ++loadVersion;
+  release();
+  stopped.value = false;
+  progress.value = "等待首批";
+  /** @param {number} received 已读取行数。 @param {number} total 本批总行数。 @returns {Promise<boolean>} 作用域仍有效时允许继续。 */
+  async function checkpoint(received, total) {
+    if (version !== loadVersion || !visible.value) return false;
+    progress.value = received + " / " + total;
+    if (pause.value && received < total) {
+      waiting.value = true;
+      await new Promise(resolve => { resume = resolve; });
+    }
+    return version === loadVersion && visible.value;
+  }
   clearRows();
   term.value = "";
   dataList.value = [];
@@ -288,8 +358,8 @@ const loadData = async (className) => {
   loading.value = true;
   try {
     const result = exportScope.value === "matching"
-      ? await findMatching(props.appliedQuery)
-      : await loadExportRows(exportScope.value, props.pageRows, () => findAll(className));
+      ? await findMatching(props.appliedQuery, checkpoint)
+      : await loadExportRows(exportScope.value, props.pageRows, () => findAll(className, undefined, checkpoint));
     if (version !== loadVersion) return;
     dataList.value = Array.isArray(result) ? [...result] : [];
   } catch (error) {
@@ -301,7 +371,7 @@ const loadData = async (className) => {
       message: error?.message || "请检查网络连接或权限后重试。",
     });
   } finally {
-    if (version === loadVersion) loading.value = false;
+    if (version === loadVersion) { release(); loading.value = false; }
   }
 };
 
@@ -386,6 +456,7 @@ watch(
 watch(visible, (nextVisible) => {
   if (!nextVisible) {
     loadVersion += 1;
+    release();
     loading.value = false;
     loadFailed.value = false;
     clearRows();
@@ -398,10 +469,12 @@ watch(visible, (nextVisible) => {
  * 页面卸载时，使仍在执行的查询不再更新已销毁的弹窗。
  * @returns {void} 递增请求版本号。
  */
-onBeforeUnmount(() => { loadVersion += 1; });
+onBeforeUnmount(() => { loadVersion += 1; release(); });
 </script>
 
 <style lang="scss" scoped>
+.export-progress { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.dispatch__row input[type="number"] { background: var(--app-surface); color: var(--app-ink); width: 74px; border: 1px solid var(--app-border); border-radius: var(--app-radius-sm); padding: 4px; }
 .dispatch__row button:not(.el-button) { font: inherit; padding: 4px; background: var(--app-surface); color: var(--app-ink); border: 1px solid var(--app-border); }
 .dispatch__row button:disabled { opacity: 0.55; }
 .common-export__controls {
