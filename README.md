@@ -188,3 +188,5 @@ npm audit
 [个人工作台](docs/SYSTEM_USAGE.md) 支持键盘检索、固定授权入口、跨设备个人待办和自行启用的最近访问。桌面和移动布局共用服务端授权，不在浏览器持久化待办。
 
 [物料台账首次使用指南与验收基线](docs/MATERIAL_QUICKSTART.md) 从空白测试企业走到只读账号的私有视图和跨浏览器 CSV。
+
+[建表草稿](docs/SYSTEM_USAGE.md) 支持业务模板、表格粘贴、字段结构复用、JSON 草稿与提交前预检。使用配套 API 的预检接口。首次使用示例见 [物料台账](docs/MATERIAL_QUICKSTART.md)。
