@@ -303,10 +303,12 @@ class Query {
   /**
    * 读取当前授权范围的数据。旧服务未确认排序时显式报错，避免错误排序的导出。
    * @param {{limit?:number,skip?:number,resultMode?:"rows"|"count"}} [overrides] 可选的单次分页覆盖值。
+   * @param {AbortSignal} [signal] 只读翻页或检索被新请求替代时中止等待。
    * @returns {Promise<object>} BFF 数据与总数，网络、权限或排序不一致时拒绝。
    */
-  async _execute(overrides = {}) {
+  async _execute(overrides = {}, signal) {
     const response = await request({
+      signal,
       method: "post",
       url: "/data/query",
       data: {
@@ -350,10 +352,11 @@ class Query {
 
   /**
    * 一次请求读取记录与总数，避免列表为 count 再次查询造成竞态和重复开销。
+   * @param {AbortSignal} [signal] 可选的读取取消信号。
    * @returns {Promise<{data: ParseObject[], count: number}>} 同一 BFF 响应的分页结果；请求失败向调用方抛出。
    */
-  async findWithCount() {
-    const result = await this._execute();
+  async findWithCount(signal) {
+    const result = await this._execute({}, signal);
     return {
       data: result.data.map((record) => new ParseObject(this.className, record)),
       count: result.count,
