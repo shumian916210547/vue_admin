@@ -56,11 +56,40 @@
             </select></label>
             <label>自（UTC）<input type="date" v-model="filters.from"></label>
             <label>至（UTC）<input type="date" v-model="filters.to"></label>
+            <label>当前页原记录<select v-model="filters.rowId" aria-label="按原记录查询">
+              <option value="">不限原记录</option>
+              <option v-for="row in rows" :key="row.objectId" :value="row.objectId">{{ describe(row) }} · {{ row.objectId }}</option>
+            </select></label>
+            <label v-if="tab === 'queue'">送审人<select v-model="filters.assignment" aria-label="按送审人筛选">
+              <option value="">所有申请</option><option value="others">排除本人</option><option value="mine">仅本人</option>
+            </select></label>
+            <label v-if="requests">办理期限<select v-model="filters.window" aria-label="办理期限" @change="deadline">
+              <option value="">不限期限</option><option value="soon">24 小时内到期</option>
+              <option value="late">已逾期待办</option><option value="breach">超时办结</option>
+            </select></label>
             <el-button size="small" type="primary" @click="reload">查询清单</el-button>
             <el-button size="small" @click="choose(tab)">恢复默认</el-button>
           </div>
           <p v-if="dirty">筛选尚未应用，请先查询清单。</p>
           <template v-else-if="report">
+            <div class="review__bar" v-if="report.total > 100">
+              <el-button size="small" :disabled="report.part === 1" @click="segment(-1)">上一段</el-button>
+              已授权 {{ report.total }} 项 · 第 {{ report.part }} 段
+              <el-button size="small" :disabled="report.part * 100 >= report.total" @click="segment(1)">下一段</el-button>
+              <p>每段最多 100 项。统计、关键词与下载只针对当前段。数据变化后请回到首段重新查询。</p>
+            </div>
+            <details v-if="requests && groups.length">
+              <summary>按主题核对办理时效</summary>
+              <p>限下方筛选后已同意或已退回的申请。撤回不计入。</p>
+              <p v-for="group in groups" :key="group.topic">{{ labels[group.topic] }} · 办结 {{ group.count }} 项 · 超时 {{ group.late }} 项 · 中位用时 {{ group.median }} 分钟</p>
+            </details>
+            <div class="review__bar" v-if="tab === 'inbox' && listed.length">
+              <label><input type="checkbox" :checked="picked.length === displayed.length" @change="pickPage">勾选本页通知</label>
+              <select v-model="target" aria-label="消息批量状态">
+                <option v-for="key in ['read','archived','new']" :key="key" :value="key">{{ labels[key] }}</option>
+              </select>
+              <el-button size="small" :disabled="!selected.length" @click="bulk">批量更新 {{ selected.length }} 条</el-button>
+            </div>
             <section class="review__summary" role="status">
               <span>匹配 {{ report.items.length }} 项</span>
               <span v-if="tab === 'inbox'">其中未读 {{ stats.unread }}</span>
@@ -73,12 +102,16 @@
             <div class="review__bar">
               <el-input v-model="keyword" size="small" placeholder="查单号、操作人或说明" clearable />
               <label v-if="tab === 'queue' || tab === 'mine'"><input type="checkbox" v-model="urgent"> 只看逾期</label>
+              <label v-if="requests"><input type="checkbox" v-model="changedOnly"> 仅送审后有变化的待办</label>
+              <el-button v-if="requests" :disabled="!listed.length" size="small" @click="exportTasks">下载复核清单</el-button>
               <el-button v-if="tab === 'audit'" :disabled="!listed.length" size="small" @click="download">下载事件记录</el-button>
             </div>
             <p v-if="!listed.length">当前条件下暂无记录。可调整状态、主题或日期。</p>
-            <article v-for="row in listed.slice((page-1)*6,page*6)" :key="row.serial_no || row.id">
+            <article v-for="row in displayed" :key="row.serial_no || row.id">
               <div class="review__bar">
+                <label v-if="row.mail"><input type="checkbox" v-model="picked" :value="row.id" :aria-label="'选择消息' + row.id">选择</label>
                 <strong>{{ labels[row.kind || row.state] }}</strong>
+                <span v-if="row.changed" class="review__late">送审后已变更</span>
                 <strong v-if="row.mail">{{ labels[row.mail] }}</strong>
                 <span v-if="row.topic">{{ labels[row.topic] }}</span>
                 <span>{{ time(row.happened_at || row.sent_at || row.created_at) }}</span>
@@ -126,7 +159,7 @@ import { computed, ref, watch } from "vue";
 import { ElMessageBox, ElMessage } from "element-plus";
 import { request } from "@/service/api-client";
 import { CsvSheet } from "@/utils/csv";
-import { late, selectRows, summary } from "@/utils/review.mjs";
+import { late, selectRows, summary, turnaround } from "@/utils/review.mjs";
 
 const props = defineProps({ query: Object, busy: Boolean, rows: Array, columns: Array });
 const topics = [["accuracy", "数值核对"], ["missing", "信息缺失"], ["duplicate", "疑似重复"], ["other", "其他"]];
@@ -142,9 +175,39 @@ const tabs = computed(() => [
 const states = computed(() => tab.value === "audit" ? ["enabled", "disabled", "opened", "withdrawn", "approved", "returned"] :
   tab.value === "inbox" ? ["new", "read", "archived"] : ["pending", "withdrawn", "approved", "returned"]);
 const dirty = computed(() => report.value && JSON.stringify(filters.value) !== applied.value);
-const listed = computed(() => report.value ? selectRows(report.value, keyword.value, urgent.value) : []);
+const requests = computed(() => ["queue", "mine"].includes(tab.value));
+const changedOnly = ref(false), picked = ref([]), target = ref("read");
+const listed = computed(() => report.value ? selectRows(report.value, keyword.value, urgent.value)
+  .filter((row) => !changedOnly.value || row.changed) : []);
+const groups = computed(() => requests.value ? turnaround(listed.value) : []);
+const displayed = computed(() => listed.value.slice((page.value - 1) * 6, page.value * 6));
+const selected = computed(() => displayed.value.filter((row) => picked.value.includes(row.id) && row.mail !== target.value));
+watch([page, keyword, urgent, changedOnly, dirty, report, item], () => { picked.value = []; });
+
+/** @returns {void} 切换期限时同步状态，避免待办与已办条件互斥。 */
+function deadline() {
+  filters.value.state = !filters.value.window || filters.value.window === "breach" ? "" : "pending";
+}
+/** @param {number} offset 上段或下段。 @returns {void} 重新核验权限后加载新段。 */
+function segment(offset) { run(() => load(report.value.part + offset)); }
+/** @param {Event} event 本页勾选。 @returns {void} 仅对显示行设置选择。 */
+function pickPage(event) { picked.value = event.target.checked ? displayed.value.map((row) => row.id) : []; }
+/** @returns {Promise<void>} 明确确认后一次性递交所选通知的版本，不提交其他页和已在目标状态的项目。 */
+async function bulk() {
+  const messages = selected.value.map(({ id, revision }) => ({ id, revision }));
+  const state = target.value;
+  if (!messages.length || !await confirm("将本页选定的 " + messages.length + " 条通知改为" + labels[state] + "？不改变申请状态。")) return;
+  run(async () => { await send("markMany", { messages, state }); await load(); });
+}
+/** @returns {void} 只导出已授权的当前段筛选结果，排除说明、人员和原记录内容。 */
+function exportTasks() {
+  new CsvSheet(["单号", "主题", "状态", "发起 UTC", "截止 UTC", "办结 UTC", "原记录变化"],
+    listed.value.map((row) => [row.id, labels[row.topic], labels[row.state], row.created_at, row.deadline, row.closed_at,
+      row.changed === undefined ? "" : row.changed ? "已变更" : "无变化"])).download("复核清单-第" + (report.value.part || 1) + "段.csv");
+}
+
 const stats = computed(() => summary(report.value));
-watch([keyword, urgent], () => { page.value = 1; });
+watch([keyword, urgent, changedOnly], () => { page.value = 1; });
 
 /** @param {string} value 时间戳。 @returns {string} 按当前浏览器时区显示。 */
 function time(value) { return new Date(value).toLocaleString("zh-CN", { hour12: false }); }
@@ -171,11 +234,11 @@ async function run(job) {
 function back() { item.value = source.value = null; note.value = failure.value = ""; }
 /** @returns {void} 销毁工作区中的临时数据，后续重新拉取。 */
 function clear() { back(); report.value = info.value = null; keyword.value = rowId.value = ""; filters.value = {}; }
-/** @returns {Promise<void>} 封存当前查询条件，仅展示服务器成功返回的本次结果。 */
-async function load() {
+/** @param {number} [part] 1 至 20 的清单段号。 @returns {Promise<void>} 封存当前查询条件，仅展示服务器成功返回的本次结果。 */
+async function load(part = 1) {
   report.value = null;
   const key = JSON.stringify(filters.value);
-  const result = await send(tab.value, filters.value);
+  const result = await send(tab.value, { ...filters.value, part });
   if (!Array.isArray(result?.items)) throw new Error("unsupported");
   report.value = result;
   applied.value = key;
@@ -189,10 +252,11 @@ async function switchTab(key) {
   tab.value = key;
   rowId.value = keyword.value = "";
   topic.value = "accuracy";
-  urgent.value = false;
+  target.value = "read";
+  urgent.value = changedOnly.value = false;
   report.value = null;
   settings.value = { ...info.value.policy };
-  filters.value = { state: key === "inbox" ? "new" : key === "queue" ? "pending" : "", topic: "", from: "", to: "" };
+  filters.value = { state: key === "inbox" ? "new" : key === "queue" ? "pending" : "", topic: "", from: "", to: "", rowId: "", window: "", assignment: "" };
   if (!["configure", "submit"].includes(key)) await load();
 }
 /** @param {string} key 目标页。 @returns {void} 仅在无待处理请求时切换。 */
@@ -252,12 +316,15 @@ async function decide(action) {
 /** @returns {void} 按当前已筛选的复核事件导出，使用统一公式注入防护，无业务快照。 */
 function download() {
   new CsvSheet(["序号", "单号", "UTC 时间", "动作", "操作人标识", "主题", "说明"],
-    listed.value.map((r) => [r.serial_no, r.id || "", r.happened_at, labels[r.kind], r.actor, labels[r.topic] || "", r.detail])).download("复核事件.csv");
+    listed.value.map((r) => [r.serial_no, r.id || "", r.happened_at, labels[r.kind], r.actor, labels[r.topic] || "", r.detail])).download("复核事件-第" + (report.value.part || 1) + "段.csv");
 }
 </script>
 
 <style scoped lang="scss">
 .review { max-height: 74vh; overflow-y: auto; color: var(--app-ink); line-height: 1.6; overflow-wrap: anywhere; }
+.review summary { color: var(--el-color-primary); cursor: pointer; padding-block: 7px; }
+.review__bar label { min-width: 0; max-width: 100%; }
+.review__bar select { box-sizing: border-box; max-width: 100%; }
 .review__bar, .review__summary { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-block: 8px; }
 .review__summary { padding: 10px; background: var(--app-surface); border: 1px solid var(--app-border-soft); border-radius: 8px; }
 .review__bar :deep(.el-button) { margin-left: 0; }

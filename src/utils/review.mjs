@@ -19,3 +19,25 @@ export function selectRows(report, query, urgent) {
   return report.items.filter((row) => (!urgent || late(row, report.asOf)) &&
     [row.id, row.actor, row.detail, row.reason, row.conclusion].some((v) => String(v || "").toLowerCase().includes(term)));
 }
+
+/**
+ * @param {object[]} items 已核验当前段的列表。 @returns {object[]} 按主题归纳有效决定及超时，用时中位数排除在办和撤回。
+ */
+export function turnaround(items) {
+  const groups = new Map();
+  for (const row of items) {
+    if (!["approved", "returned"].includes(row.state) || !row.closed_at) continue;
+    const duration = Date.parse(row.closed_at) - Date.parse(row.created_at);
+    if (!Number.isFinite(duration) || duration < 0) continue;
+    if (!groups.has(row.topic)) groups.set(row.topic, { topic: row.topic, late: 0, durations: [] });
+    const group = groups.get(row.topic);
+    if (Date.parse(row.closed_at) > Date.parse(row.deadline)) group.late++;
+    group.durations.push(duration);
+  }
+  return [...groups.values()].map(({ topic, late, durations }) => {
+    durations.sort((a, b) => a - b);
+    const count = durations.length;
+    const median = Math.round((durations[Math.floor(count / 2)] + durations[Math.floor((count - 1) / 2)]) / 120000);
+    return { topic, count, late, median };
+  });
+}
