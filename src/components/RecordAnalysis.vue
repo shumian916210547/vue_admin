@@ -150,15 +150,45 @@
         </p>
         <div v-if="raw.items.length" class="check__bar">
           <el-input v-model="find" clearable placeholder="筛选结果" aria-label="筛选核对结果" maxlength="100" />
+          <el-button size="small" :aria-pressed="reading" @click="reading = !reading">{{ reading ? "返回结果表" : "逐项阅读" }}</el-button>
+          <label v-if="reading || marks.size">本次标记
+            <select v-model="markFilter" aria-label="按核对标记筛选">
+              <option value="">全部</option>
+              <option v-for="tag in tags" :key="tag" :value="tag">{{ tag }}</option>
+            </select>
+          </label>
           <span role="status">匹配 {{ result.items.length }} / {{ raw.items.length }} 项，导出全部匹配项</span>
         </div>
+        <p v-if="reading || marks.size" role="status">
+          已标记 {{ marks.size }} 项 · 需跟进 {{ flagged }} 项。仅本次核对使用，非审批。更换方法、参数、重读或关闭时清空。
+          <span v-if="marks.size">下载含匹配项的临时标记。</span>
+        </p>
         <p v-if="result.hint" role="status">{{ result.hint }}</p>
         <p v-else-if="!result.items.length" role="status">没有符合本项核对条件的结果。</p>
         <template v-else>
-          <div class="check__scroll" tabindex="0" role="region" aria-label="核对结果">
-            <table><thead><tr><th v-for="(title, index) in result.headers" :key="index">{{ title }}</th><th>明细</th></tr></thead>
+          <div v-if="reading" ref="resultBox" class="check__reading" tabindex="0" role="region" aria-label="逐项阅读核对结果">
+            <article v-for="row in visible" :key="rowNumbers.get(row)">
+              <header>
+                <strong>结果 {{ rowNumbers.get(row) }}</strong>
+                <label>标记
+                  <select :aria-label="'标记结果 ' + rowNumbers.get(row)" :value="labelFor(row)" @change="mark(row, $event.target.value)">
+                    <option v-for="tag in tags" :key="tag" :value="tag">{{ tag }}</option>
+                  </select>
+                </label>
+                <el-button size="small" :disabled="!row.source.length" @click="drill(row)">查看 {{ row.source.length }} 行</el-button>
+              </header>
+              <dl>
+                <template v-for="(value,k) in row.cells" :key="k">
+                  <dt>{{ result.headers[k] }}</dt><dd>{{ value }}</dd>
+                </template>
+              </dl>
+            </article>
+          </div>
+          <div v-else ref="resultBox" class="check__scroll" tabindex="0" role="region" aria-label="核对结果">
+            <table><thead><tr><th v-for="(title, index) in result.headers" :key="index">{{ title }}</th><th v-if="marks.size">本次标记</th><th>明细</th></tr></thead>
               <tbody><tr v-for="(row, index) in visible" :key="index">
-                <td v-for="(cell, k) in row.cells" :key="k">{{ cell }}</td>
+                <td v-for="(cell, k) in row.cells" :key="k" :class="{ 'check__date':isDay(cell) }">{{ cell }}</td>
+                <td v-if="marks.size">{{ labelFor(row) }}</td>
                 <td><el-button link type="primary" :disabled="!row.source.length" @click="drill(row)">查看 {{ row.source.length }} 行</el-button></td>
               </tr></tbody>
             </table>
@@ -189,7 +219,7 @@
           <div v-else class="check__scroll" role="region" tabindex="0" aria-label="来源明细表">
             <table><thead><tr><th>行号</th><th v-for="field in columns" :key="field.key">{{ field.title }}</th></tr></thead>
               <tbody><tr v-for="row in matched.slice((detailPage - 1) * 10, detailPage * 10)" :key="row.index">
-                <td>{{ row.index + 1 }}</td><td v-for="(value, k) in row.values" :key="k">{{ display(value) }}</td>
+                <td>{{ row.index + 1 }}</td><td v-for="(value, k) in row.values" :key="k" :class="{ 'check__date':columns[k]?.type === 'Date' }">{{ display(value) }}</td>
               </tr></tbody>
             </table>
           </div>
@@ -296,13 +326,47 @@ const raw = computed(() => {
   if (state.mode === "coverage") return coverage(data);
   return state.mode === "checklist" ? reconcile(data) : evaluate(data);
 });
+const tags = ["未标记", "需跟进", "已核对"];
+const reading = ref(false);
+const marks = shallowRef(new Map());
+const markFilter = ref("");
+const rowNumbers = computed(() => new Map(raw.value.items.map((item, i) => [item,i + 1])));
+const flagged = computed(() => Array.from(marks.value.values()).filter(value => value === "需跟进").length);
+
+/** @param {unknown} value 当前单元格。 @returns {boolean} 短日期不在年份和月日中间折行，其他长文本仍可换行。 */
+function isDay(value) { return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value); }
+
+/** @param {object} row 当前快照的结果对象。 @returns {string} 按对象区分同名、同值的不同结果。 */
+function labelFor(row) { return marks.value.get(row) || tags[0]; }
+
+/** @param {object} row 当前结果。 @param {string} value 本地标记。 @returns {void} 不保存到视图和服务器。 */
+function mark(row, value) {
+  if (!tags.includes(value) || !rowNumbers.value.has(row)) return;
+  const copy = new Map(marks.value);
+  if (value === tags[0]) copy.delete(row);
+  else copy.set(row,value);
+  marks.value = copy;
+  if (!copy.size && markFilter.value !== tags[0]) markFilter.value = "";
+}
+
+/** @returns {void} 清除本轮临时筛查进度和范围，不保留旧快照的行引用。 */
+function forgetMarks() {
+  marks.value = new Map();
+  markFilter.value = "";
+}
+watch(raw, forgetMarks);
 const result = computed(() => {
   const term = find.value.trim().toLowerCase();
-  if (!term) return raw.value;
-  const items = raw.value.items.filter((row) => row.cells.some((cell) => String(cell).toLowerCase().includes(term)));
-  return { ...raw.value, items, hint: items.length ? "" : "无匹配结果，请修改结果关键词。" };
+  if (!raw.value.items.length || (!term && !markFilter.value)) return raw.value;
+  const items = raw.value.items.filter(row => (!markFilter.value || labelFor(row) === markFilter.value) &&
+    (!term || row.cells.some(cell => String(cell).toLowerCase().includes(term))));
+  return { ...raw.value, items, hint: items.length ? "" : "无匹配结果，请检查关键词或标记。" };
 });
-watch(find, () => { page.value = 1; });
+watch([find,markFilter], () => { page.value = 1; });
+watch(reading, (enabled) => { if (!enabled && !marks.value.size) markFilter.value = ""; });
+const resultBox = ref(null);
+// 窄屏从表尾下钻后，新的核对口径从起始行列阅读；同一结果内返回明细保留原位置。
+watch([raw, page, find, markFilter], () => resultBox.value?.scrollTo(0,0), { flush:"post" });
 const visible = computed(() => result.value.items.slice((page.value - 1) * 10, page.value * 10));
 watch(state, () => { page.value = 1; find.value = ""; });
 let version = 0;
@@ -316,6 +380,7 @@ function cancelVerification() {
   checking.value = false;
   verified.value = "操作已取消，请按当前条件重新核验";
 }
+watch([marks, markFilter], cancelVerification, { flush:"sync" });
 watch([state, find, choosing], cancelVerification, { deep:true, flush:"sync" });
 onBeforeUnmount(() => { version++; active?.abort(); });
 
@@ -331,6 +396,8 @@ function select(mode) {
 }
 /** @returns {void} 清空原始行、核对输入和明细，忽略已失效的异步结果。 */
 function clear() {
+  reading.value = false;
+  forgetMarks();
   needle.value = find.value = "";
   pickPage.value = 1;
   version++;
@@ -440,8 +507,10 @@ function download() {
     columns.value[state.measure].title + (state.scenario === "delay" ? " · 延期 " + state.delay + " 天" : "") :
     state.mode === "diagnose" ? checks[state.check] : state.mode === "checklist" ? (state.combine ? "分批合计 · " : "唯一标识 · ") + "容差 " + state.tolerance : state.mode === "range" ? "下限 " + state.low + " 上限 " + state.high :
     state.mode === "time" ? (state.period === "month" ? "按月" : "按日") : modes[state.mode];
-  new CsvSheet(["读取时间", "核对条件", ...result.value.headers], result.value.items.map((row) =>
-    [snapshot.value.checkedAt, context + (find.value.trim() ? " · 已筛选" : ""), ...row.cells])).download(modes[state.mode] + ".csv");
+  const filtered = find.value.trim() || markFilter.value;
+  new CsvSheet(["读取时间", "核对条件", ...result.value.headers, ...(marks.value.size ? ["本次标记（非审批）"] : [])], result.value.items.map((row) =>
+    [snapshot.value.checkedAt, context + (filtered ? " · 已筛选" : ""), ...row.cells,
+      ...(marks.value.size ? [labelFor(row)] : [])])).download(modes[state.mode] + ".csv");
 }
 </script>
 
@@ -464,6 +533,14 @@ function download() {
 .check__scroll { overflow: auto; max-height: 48vh; border-radius: var(--app-radius); border: 1px solid var(--app-border-soft); }
 .check__scroll table { border-spacing: 0; width: 100%; color: var(--app-ink); text-align: left; font-variant-numeric: tabular-nums; }
 .check__scroll th, .check__scroll td { padding: 10px; border-bottom: 1px solid var(--app-border-soft); min-width: 64px; max-width: 300px; overflow-wrap: anywhere; }
+.check__scroll td.check__date { white-space: nowrap; }
+.check__reading { display: grid; gap: 12px; max-height: 48vh; overflow: auto; }
+.check__reading article { min-width: 0; border: 1px solid var(--app-border-soft); border-radius: var(--app-radius); padding: 10px; }
+.check__reading header, .check__reading label { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.check__reading select { color: var(--app-ink); background: var(--app-surface); border: 1px solid var(--app-border-soft); border-radius: 6px; min-height: 34px; }
+.check__reading dl { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 8px; margin: 12px 0 0; overflow-wrap: anywhere; }
+.check__reading dt { color: var(--app-muted); }
+.check__reading dd { margin: 0; font-variant-numeric: tabular-nums; }
 .check__scroll th { position: sticky; top: 0; background: var(--app-surface); white-space: nowrap; z-index: 1; }
 .check__scroll tr:hover { background: var(--el-fill-color-light); }
 @media (max-width: 480px) {
