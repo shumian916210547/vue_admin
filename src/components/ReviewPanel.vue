@@ -18,29 +18,41 @@
           <el-button size="small" type="primary" @click="save">保存复核设置</el-button>
         </template>
         <template v-else-if="tab === 'submit'">
-          <p>从当前页选行，核对最新记录和版本。限 {{ info.policy.hours }} 小时处理。每人每条记录只能有一个待处理申请。</p>
+          <p>从当前页选行或使用入账回执中的记录标识，核对最新记录和版本。限 {{ info.policy.hours }} 小时处理。每人每条记录只能有一个待处理申请。</p>
           <div class="review__bar">
             <label>当前页记录
               <select v-model="rowId" aria-label="当前页记录" @change="preview">
                 <option value="">请选择</option>
+                <option v-if="rowId && !rows.some((row) => row.objectId === rowId)" :value="rowId">按标识 {{ rowId }}</option>
                 <option v-for="(row,i) in rows" :key="row.objectId" :value="row.objectId">第 {{ i + 1 }} 行 · {{ describe(row) }}</option>
               </select>
             </label>
+            <label>按记录标识定位
+              <input v-model.trim="lookup" maxlength="64" aria-label="按记录标识定位" @keydown.enter.prevent="locate">
+            </label>
+            <el-button size="small" :disabled="!validLookup" @click="locate">读取授权记录</el-button>
             <label>复核主题<select v-model="topic" aria-label="复核主题">
               <option v-for="[value,name] in topics" :key="value" :value="value">{{ name }}</option>
             </select></label>
           </div>
-          <p v-if="!rows.length">本页没有可选数据。请回到列表调整筛选。</p>
+          <p v-if="!rows.length">本页没有可选数据，可按记录标识读取或回到列表调整筛选。</p>
         </template>
         <template v-else-if="item">
           <el-button size="small" @click="back">返回清单</el-button>
           <h3>{{ labels[item.topic] }} · {{ labels[item.state] }}</h3>
           <p>单号 {{ item.id }}</p>
+          <el-button v-if="item.mine && info.policy.enabled && ['returned','withdrawn'].includes(item.state)"
+            size="small" @click="restart">按原记录重新送审</el-button>
+          <el-button v-if="item.state === 'pending'" size="small" @click="refreshDetail">核对最新变动</el-button>
+          <p v-if="compared" role="status">{{ compared }}</p>
+          <ul v-if="changes.length" aria-label="本次打开以来的记录变化">
+            <li v-for="delta in changes" :key="delta.key">{{ delta.label }} · {{ delta.before }} → {{ delta.after }}</li>
+          </ul>
           <p>申请于 {{ time(item.created_at) }} · 截止 {{ time(item.deadline) }}</p>
           <p v-if="info.admin">申请人标识 {{ item.applicant }} <span v-if="item.closer"> · 处理人标识 {{ item.closer }}</span></p>
           <p>申请说明 · {{ item.reason }}</p>
           <p v-if="item.conclusion">处理说明 · {{ item.conclusion }} · {{ time(item.closed_at) }}</p>
-          <p v-if="item.changed" role="alert">原记录在送审后发生变更。仅展示最新值，不可按旧版本同意。</p>
+          <p v-if="item.changed" role="alert">原记录在送审后发生变更。下方为最近读取的值，不可按旧版本同意。</p>
           <p v-if="item.mine && info.admin && item.state === 'pending'">请由其他管理员处理。不能审批本人申请。</p>
         </template>
         <template v-else>
@@ -134,12 +146,14 @@
           </template>
         </template>
         <template v-if="source">
+          <p v-if="tab === 'submit' && rowId !== lookup" role="alert">定位标识已改动，请重新读取后提交。</p>
+          <p>记录标识 <code>{{ item?.row_id || rowId }}</code></p>
           <p>当前记录 · {{ source.version }} · 最多显示 24 个基础字段</p>
           <dl><div v-for="field in source.values" :key="field.key"><dt>{{ field.label }}</dt><dd>{{ field.text || '（空）' }}{{ field.cut ? '…（已截断）' : '' }}</dd></div></dl>
           <template v-if="tab === 'submit' || item?.state === 'pending'">
             <el-input v-model="note" type="textarea" :rows="2" aria-label="复核说明" maxlength="320" show-word-limit placeholder="填写原因或结论，避免录入敏感信息" />
             <div class="review__bar">
-              <el-button v-if="tab === 'submit'" size="small" type="primary" :disabled="!note.trim()" @click="decide('submit')">提交复核</el-button>
+              <el-button v-if="tab === 'submit'" size="small" type="primary" :disabled="!note.trim() || rowId !== lookup" @click="decide('submit')">提交复核</el-button>
               <el-button v-else-if="item.mine" size="small" :disabled="!note.trim()" @click="decide('withdrawn')">撤回申请</el-button>
               <template v-else-if="info.admin">
                 <el-button type="primary" size="small" :disabled="item.changed || !note.trim()" @click="decide('approved')">同意复核</el-button>
@@ -167,6 +181,8 @@ const labels = { ...Object.fromEntries(topics), pending: "待处理", approved: 
   opened: "发起申请", enabled: "开放送审", disabled: "停止送审", new: "未读", read: "已读", archived: "已归档" };
 const shown = ref(false), info = ref(null), settings = ref({}), working = ref(false), failure = ref("");
 const note = ref(""), rowId = ref(""), topic = ref("accuracy"), item = ref(null), source = ref(null);
+const lookup = ref(""), compared = ref(""), changes = ref([]);
+const validLookup = computed(() => /^[A-Za-z0-9_-]{1,64}$/.test(lookup.value));
 const report = ref(null), tab = ref(""), keyword = ref(""), filters = ref({}), applied = ref(""), urgent = ref(false), page = ref(1);
 const tabs = computed(() => [
   ...(info.value.policy.enabled ? [["submit", "发起复核"]] : []), ["mine", "我的申请"], ["inbox", "收件箱"],
@@ -227,13 +243,14 @@ async function run(job) {
   failure.value = "";
   try { await job(); }
   catch (error) {
+    if ([401, 403, 404].includes(error.status)) clear();
     failure.value = [400, 422, 409].includes(error.status) ? error.message : "无法确认结果，请核对权限、版本、迁移和原记录后刷新。";
   } finally { working.value = false; }
 }
 /** @returns {void} 清除当前单据信息，不改动筛选。 */
-function back() { item.value = source.value = null; note.value = failure.value = ""; }
+function back() { compared.value = ""; changes.value = []; item.value = source.value = null; note.value = failure.value = ""; }
 /** @returns {void} 销毁工作区中的临时数据，后续重新拉取。 */
-function clear() { back(); report.value = info.value = null; keyword.value = rowId.value = ""; filters.value = {}; }
+function clear() { back(); report.value = info.value = null; keyword.value = lookup.value = rowId.value = ""; filters.value = {}; }
 /** @param {number} [part] 1 至 20 的清单段号。 @returns {Promise<void>} 封存当前查询条件，仅展示服务器成功返回的本次结果。 */
 async function load(part = 1) {
   report.value = null;
@@ -250,7 +267,7 @@ function reload() { run(load); }
 async function switchTab(key) {
   back();
   tab.value = key;
-  rowId.value = keyword.value = "";
+  lookup.value = rowId.value = keyword.value = "";
   topic.value = "accuracy";
   target.value = "read";
   urgent.value = changedOnly.value = false;
@@ -271,11 +288,42 @@ function open() {
     await switchTab(data.admin ? "queue" : "mine");
   });
 }
-/** @returns {void} 按原记录动态读取送审版本。 */
-function preview() {
+/** @param {string} id 业务行标识。 @returns {Promise<void>} 清空上一行理由，重读同表授权和原行。 */
+async function readRow(id) {
   source.value = null;
   note.value = "";
-  if (rowId.value) run(async () => { source.value = await send("source", { rowId: rowId.value }); });
+  lookup.value = rowId.value = id;
+  if (id) source.value = await send("source", { rowId: id });
+}
+/** @returns {void} 选行后仅按记录标识读取。 */
+function preview() { run(() => readRow(rowId.value)); }
+/** @returns {void} 接收回执标识，服务端核验可读范围，不按列表下标推断。 */
+function locate() { if (validLookup.value) run(() => readRow(lookup.value)); }
+/** @returns {void} 从本人的退回或撤回单发起新申请草稿，保留主题，重新核对版本并填写新说明。 */
+function restart() {
+  const { row_id, topic: previous } = item.value;
+  run(async () => {
+    await switchTab("submit");
+    topic.value = previous;
+    await readRow(row_id);
+  });
+}
+/** @returns {void} 仅比较本次打开后两次授权均可见的字段，截断值不作差异推断；不存储业务历史。 */
+function refreshDetail() {
+  run(async () => {
+    const latest = await send("detail", { id: item.value.id });
+    changes.value = [];
+    for (const field of latest.source.values) {
+      const before = source.value.values.find((prior) => prior.key === field.key);
+      if (before && !before.cut && !field.cut && before.text !== field.text) {
+        changes.value.push({ key: field.key, label: field.label, before: before.text || "（空）", after: field.text || "（空）" });
+      }
+    }
+    compared.value = "与上次读取相比，完整显示值变化 " + changes.value.length + " 项。仅比较两次均可见、未截断的字段。";
+    if (latest.state !== "pending" || latest.source.version !== source.value.version) note.value = "";
+    item.value = latest;
+    source.value = latest.source;
+  });
 }
 /** @param {object} row 已授权申请。 @returns {void} 查看实时业务行与申请时刻，隐藏已失效数据。 */
 function inspect(row) {
@@ -304,6 +352,7 @@ async function save() {
 }
 /** @param {string} action 申请、同意、退回或撤回。 @returns {Promise<void>} 提交当前版本与说明，成功后返回队列。 */
 async function decide(action) {
+  if (action === "submit" && rowId.value !== lookup.value) return;
   const verb = { submit: "提交", withdrawn: "撤回", approved: "同意", returned: "退回" }[action];
   if (!await confirm("确认" + verb + "这项复核？只记录申请或结论，不会修改业务数据。")) return;
   run(async () => {
@@ -322,6 +371,8 @@ function download() {
 
 <style scoped lang="scss">
 .review { max-height: 74vh; overflow-y: auto; color: var(--app-ink); line-height: 1.6; overflow-wrap: anywhere; }
+.review ul { padding-inline-start: 22px; margin-block: 8px; }
+.review code { user-select: all; }
 .review summary { color: var(--el-color-primary); cursor: pointer; padding-block: 7px; }
 .review__bar label { min-width: 0; max-width: 100%; }
 .review__bar select { box-sizing: border-box; max-width: 100%; }
