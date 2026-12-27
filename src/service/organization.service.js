@@ -60,3 +60,18 @@ export const createOrganizationMember = (payload) => request({ method: "post", u
  */
 export const updateOrganizationMember = (userId, payload) =>
   request({ method: "put", url: `/organization/members/${encodeURIComponent(userId)}`, data: payload });
+
+/**
+ * @param {string} userId 管理员当前正在编辑的成员标识。
+ * @returns {Promise<object>} 从服务器读取最新成员表单，不含口令。无权限或已移出企业时拒绝。
+ */
+export const getMemberSnapshot = userId =>
+  request({ method: "get", url: "/organization/members/" + encodeURIComponent(userId) + "/snapshot" });
+
+/**
+ * @param {string} userId 企业内成员标识。
+ * @param {object} payload 仅含修改字段及打开时版本，省略其他授权。
+ * @returns {Promise<object>} 已确认更新的成员，版本失效为 409。不会回退到旧写入接口。
+ */
+export const saveReviewedMember = (userId, payload) =>
+  request({ method: "put", url: "/organization/members/" + encodeURIComponent(userId) + "/checked", data: payload });

@@ -226,12 +226,14 @@
     <el-dialog
       v-model="memberModal.visible"
       :title="memberModal.mode === 'create' ? '新增成员账号' : '编辑成员与授权'"
-      :width="780"
+      width="min(780px, 94vw)"
       :close-on-click-modal="!memberModal.submitting" :close-on-press-escape="!memberModal.submitting"
       :show-close="!memberModal.submitting"
       @close="closeMemberModal"
     >
-      <el-form size="small" ref="memberFormRef" :disabled="memberModal.submitting" :model="memberForm" :rules="memberRules" label-position="top">
+      <MemberChanges v-if="preview && baseline" :original="baseline" :draft="patch" :current="currentSnapshot"
+        :blocked="blockedReason" :roles="roles" :organizations="organizations" />
+      <el-form v-show="!preview" size="small" ref="memberFormRef" :disabled="memberModal.submitting" :model="memberForm" :rules="memberRules" label-position="top">
         <el-row :gutter="12">
           <el-col :xs="24" :md="12">
             <el-form-item label="登录账号" prop="username">
@@ -322,7 +324,17 @@
       </el-form>
       <template #footer>
         <el-button size="small" :disabled="memberModal.submitting" @click="closeMemberModal">取消</el-button>
-        <el-button size="small" type="primary" :loading="memberModal.submitting" @click="submitMember">保存</el-button>
+        <template v-if="blockedReason">
+          <el-button v-if="baseline.editVersion" size="small" :loading="memberModal.submitting" @click="readLatest">核对服务器资料</el-button>
+          <el-button v-if="currentSnapshot" size="small" :disabled="memberModal.submitting" @click="adoptLatest">放弃输入并采用服务器资料</el-button>
+        </template>
+        <template v-else>
+          <el-button v-if="preview" size="small" :disabled="memberModal.submitting" @click="preview = false">返回修改</el-button>
+          <el-button size="small" type="primary" :loading="memberModal.submitting" :disabled="preview && !hasChange" @click="submitMember">
+            {{ memberModal.mode === "create" ? "保存" : preview ? "确认修改" : "核对变更" }}
+          </el-button>
+        </template>
+        <p v-if="readError" role="alert">{{ readError }}</p>
       </template>
     </el-dialog>
   </section>
@@ -334,6 +346,7 @@ const guide = ref(null);
 import { OfficeBuilding, Refresh, Search, UserFilled } from "@element-plus/icons-vue";
 import { computed, onMounted, onBeforeUnmount, reactive, ref } from "vue";
 
+import MemberChanges from "@/components/MemberChanges.vue";
 import MemberReview from "@/components/MemberReview.vue";
 import { Mixins } from "@/mixins";
 import { ElMessage, ElNotification } from "element-plus";
@@ -341,7 +354,7 @@ import {
   createOrganizationMember,
   getOrganizationMembers,
   getOrganizationOverview,
-  updateOrganizationMember,
+  updateOrganizationMember, getMemberSnapshot, saveReviewedMember,
 } from "@/service/organization.service";
 
 /** 成员表格的列定义；关联组织、组织数据权限与状态列由 bodyCell 插槽格式化。 */
@@ -383,6 +396,11 @@ async function confirmChoice() {
   return active?.pageId === selected.pageId && active?.choices?.items.some(item =>
     item.id === selected.id && item.name === selected.name && item.insert === selected.insert);
 }
+const baseline = ref(null);
+const preview = ref(false);
+const blockedReason = ref("");
+const currentSnapshot = ref(null);
+const readError = ref("");
 const memberModal = reactive({ visible: false, mode: "create", submitting: false });
 const smallScreen = window.matchMedia("(max-width: 768px)");
 const compact = ref(smallScreen.matches);
@@ -629,6 +647,7 @@ const openMemberModal = (mode, userId = undefined) => {
   if (mode === "edit") {
     const member = members.value.find((item) => item.objectId === userId);
     if (!member) return;
+    baseline.value = member;
     Object.assign(memberForm, {
       objectId: member.objectId,
       username: member.username || "",
@@ -657,39 +676,118 @@ const openMemberModal = (mode, userId = undefined) => {
  * @returns {void} 关闭弹窗并清空表单缓存。
  */
 const closeMemberModal = () => {
+  if (blockedReason.value || baseline.value?.editVersion && !members.value.includes(baseline.value)) void reloadMembers();
   choice.value = null;
   memberModal.visible = false;
+  preview.value = false;
+  blockedReason.value = "";
+  currentSnapshot.value = null;
+  readError.value = "";
+  baseline.value = null;
   resetMemberForm();
 };
+
+// 仅保留实际变更。预览组件只接收重置意图，不接收明文口令。
+const patch = computed(() => {
+  const result = {};
+  if (!baseline.value) return result;
+  for (const key of ["name", "email", "roleId", "organizationIds", "scopeIds", "organizationAdmin", "isDelete"]) {
+    const value = memberForm[key];
+    if (JSON.stringify(value ?? null) !== JSON.stringify(baseline.value[key] ?? null)) {
+      result[key] = Array.isArray(value) ? [...value] : value;
+    }
+  }
+  if (memberForm.password) result.resetting = true;
+  return result;
+});
+const hasChange = computed(() => Object.keys(patch.value).length > 0);
+
+/** @returns {Promise<void>} 已确认编辑身份后只读查询，失败保留草稿且不能重发写入。 */
+async function readLatest() {
+  if (memberModal.submitting || !blockedReason.value || !baseline.value?.editVersion) return;
+  memberModal.submitting = true;
+  readError.value = "";
+  currentSnapshot.value = null;
+  try {
+    const fresh = await getMemberSnapshot(memberForm.objectId);
+    if (fresh?.objectId !== memberForm.objectId || !fresh.editVersion || fresh.username !== baseline.value.username) {
+      throw new Error("成员标识或账号已变化，请刷新列表后确认");
+    }
+    currentSnapshot.value = fresh;
+  } catch (error) {
+    readError.value = error.message || "无法读取当前成员，请重试";
+  } finally {
+    memberModal.submitting = false;
+  }
+}
+
+/** @returns {void} 仅经显式选择，用新快照替换编辑对象并清除所有输入，列表在关闭后重新读取。 */
+function adoptLatest() {
+  const fresh = currentSnapshot.value;
+  if (!fresh || memberModal.submitting) return;
+  blockedReason.value = "";
+  readError.value = "";
+  currentSnapshot.value = null;
+  preview.value = false;
+  baseline.value = fresh;
+  const { name, email, roleId, organizationAdmin, isDelete } = fresh;
+  Object.assign(memberForm, { name, email, organizationAdmin, isDelete, roleId: roleId || undefined, password: "",
+    scopeIds: [...fresh.scopeIds], organizationIds: [...fresh.organizationIds] });
+  memberFormRef.value?.clearValidate?.();
+}
 
 /**
  * 提交成员新增或编辑。密码为空时不会发送给 BFF，以避免编辑资料时意外重置密码。
  * @returns {Promise<void>} 保存成功后刷新成员列表并显示统一通知；失败时保留弹窗数据供修正。
  */
 const submitMember = async () => {
-  if (memberModal.submitting || !memberModal.visible) return;
+  if (memberModal.submitting || !memberModal.visible || blockedReason.value) return;
+  let editing = false;
   memberModal.submitting = true;
   try {
     await memberFormRef.value.validate();
     if (!await confirmChoice()) throw new Error("无法确认原岗位权限，请取消后重查配置并重新选择。");
-    const payload = {
-      username: memberForm.username,
-      name: memberForm.name,
-      email: memberForm.email,
-      roleId: memberForm.roleId,
-      organizationIds: [...memberForm.organizationIds],
-      scopeIds: [...memberForm.scopeIds],
-      organizationAdmin: memberForm.organizationAdmin,
-      isDelete: memberForm.isDelete,
-    };
-    if (memberForm.password) payload.password = memberForm.password;
-    if (memberModal.mode === "create") await createOrganizationMember(payload);
-    else await updateOrganizationMember(memberForm.objectId, payload);
+    if (memberModal.mode === "edit") {
+      if (!preview.value) {
+        preview.value = true;
+        return;
+      }
+      if (!hasChange.value) return;
+      const { resetting, ...body } = patch.value;
+      if (resetting) body.password = memberForm.password;
+      editing = true;
+      if (baseline.value.editVersion) {
+        await saveReviewedMember(memberForm.objectId, { ...body, expectedVersion: baseline.value.editVersion });
+      } else {
+        await updateOrganizationMember(memberForm.objectId, body);
+      }
+    } else {
+      const payload = {
+        username: memberForm.username,
+        name: memberForm.name,
+        email: memberForm.email,
+        roleId: memberForm.roleId,
+        organizationIds: [...memberForm.organizationIds],
+        scopeIds: [...memberForm.scopeIds],
+        organizationAdmin: memberForm.organizationAdmin,
+        isDelete: memberForm.isDelete,
+      };
+      if (memberForm.password) payload.password = memberForm.password;
+      await createOrganizationMember(payload);
+    }
     ElMessage.success({ message: "成员账号与授权已保存。", grouping: true, duration: 2000 });
+    baseline.value = null;
     closeMemberModal();
     await reloadMembers();
   } catch (error) {
     if (error?.errorFields) return;
+    if (editing && (error.code === "MEMBER_CHANGED" || !error.status || error.status >= 500 ||
+        [401, 408, 409].includes(error.status))) {
+      blockedReason.value = error.code === "MEMBER_CHANGED"
+        ? "该成员资料已变化，本次未保存。请先核对服务器资料，或取消后刷新。"
+        : "本次修改结果未确认，不会自动重发。请核对服务器资料。密码是否已重置无法在这里确认。";
+      return;
+    }
     ElNotification.error({ title: "保存失败", message: error?.message || "成员信息未能保存，请检查输入后重试。" });
   } finally {
     memberModal.submitting = false;
