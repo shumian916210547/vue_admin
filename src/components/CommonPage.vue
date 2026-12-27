@@ -72,7 +72,7 @@
   <CommonForm
     ref="editor"
     :business="personalViews"
-    :save-error="saveError"
+    :save-error="saveError" :unknown-insert="unknownInsert"
     :source-rows="tableData"
     :visible-keys="visibleColumns.map(column => column.key)"
     :className="className"
@@ -98,7 +98,8 @@
 <script setup>
 import TableViews from "@/components/TableViews.vue";
 import { fetchViews } from "@/service/views";
-import { computed, onBeforeUnmount, provide, reactive, ref } from "vue";
+import { computed, onBeforeUnmount, provide, reactive, ref, watch } from "vue";
+import { reusable } from "@/service/entry";
 import { ElNotification } from "element-plus";
 import RecordFolder from "@/components/RecordFolder.vue";
 import BoardPanel from "@/components/BoardPanel.vue";
@@ -239,6 +240,25 @@ let pendingRefresh = false;
 let disposed = false;
 const failure = ref(null);
 const saveError = ref("");
+const unknownInsert = ref(null);
+watch(() => formModal.show,show => { if (!show) unknownInsert.value = null; });
+/**
+ * @param {object} arg 提交时的字段。 @returns {object} 只留可见、可搜索且已有值的普通文本候选，不留整份草稿。
+ * 已筛选的列不得覆盖原条件。没有合适字段时，只显示结果不确定的提示，仍可保留输入。
+ */
+function recoveryKeys(arg) {
+  const query = appliedQuery.value ? deepClone(appliedQuery.value) : null;
+  const options = [];
+  for (const {key} of visibleColumns.value) {
+    const field = fields[key], value = arg[key], prior = query?.where?.[key];
+    if (!field || !query || !field.isFilter || !Object.hasOwn(query.filterFilds || {},key) || field.type !== "String" ||
+        !reusable(key,field) || field.componentOption?.showPassword || typeof value !== "string" || !value.trim() || value.length > 200) continue;
+    if (Array.isArray(prior) ? prior.length && !prior.includes(value) :
+        prior && (typeof prior !== "string" || (query.exact?.[key] ? value !== prior : !value.includes(prior)))) continue;
+    options.push({key, label:field.chineseName || key, value});
+  }
+  return { query, options };
+}
 /** @param {Error} error 写请求异常。 @returns {string} 仅展示已知错误，未知结果不鼓励盲目重试。 */
 function writeMessage(error) {
   if (["ROW_CHANGED", "ROW_BUSY", "ROW_UNAVAILABLE"].includes(error?.code)) return error.message;
@@ -436,6 +456,7 @@ const handleOk = async (arg, options = {}) => {
   if (saving.value) return;
   saving.value = true;
   saveError.value = "";
+  unknownInsert.value = null;
   let receipt;
   try {
     switch (formModal.type) {
@@ -469,8 +490,12 @@ const handleOk = async (arg, options = {}) => {
     else formModal.show = false;
     await loadData(queryState);
   } catch (error) {
+    if (disposed) return;
     if (props.personalViews) notice.value = writeMessage(error);
-    if (error?.code === "ROW_CHANGED") await editor.value?.checkLatest();
+    if (props.personalViews && formModal.type === "add" && (!error?.status || error.status >= 500 || error.status === 408)) {
+      unknownInsert.value = recoveryKeys(arg);
+      notice.value = "新增结果未确认，请先核对，避免重复提交";
+    } else if (error?.code === "ROW_CHANGED") await editor.value?.checkLatest();
     else if (props.personalViews) saveError.value = writeMessage(error);
   } finally {
     saving.value = false;

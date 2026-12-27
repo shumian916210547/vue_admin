@@ -222,10 +222,11 @@
       </el-form>
     </div>
     <template #footer>
-      <p v-if="saveError" role="alert"><strong>操作未完成</strong>　{{ saveError }}</p>
+      <UnconfirmedInsert v-if="unknownInsert" :attempt="unknownInsert" @allow="acknowledged = $event" />
+      <p v-else-if="saveError" role="alert"><strong>操作未完成</strong>　{{ saveError }}</p>
       <el-button size="small" :disabled="busy" @click="confirmExit()">取消</el-button>
-      <el-button v-if="business && type === 'add'" size="small" :disabled="busy" @click="handleOk(true)">保存并继续</el-button>
-      <el-button size="small" type="primary" :disabled="!!remote || (business && type === 'edit' && !localKeys.length)"
+      <el-button v-if="business && type === 'add'" size="small" :disabled="busy || guardInsert" @click="handleOk(true)">保存并继续</el-button>
+      <el-button size="small" type="primary" :disabled="guardInsert || !!remote || (business && type === 'edit' && !localKeys.length)"
         :loading="busy" @click="handleOk()">确认</el-button>
     </template>
   </el-dialog>
@@ -244,12 +245,14 @@ import { getElementIcon, normalizeEditComponent } from "@/utils/element";
 
 import RichTextEditor from "./RichTextEditor.vue";
 import FormQuality from "./FormQuality.vue";
+import UnconfirmedInsert from "./UnconfirmedInsert.vue";
 import Upload from "./Upload.vue";
 
 const emit = defineEmits(["update:modelValue", "onOk"]);
 const props = defineProps({
   business: Boolean,
   saveError: { type: String, default: "" },
+  unknownInsert: { type: Object, default: null },
   sourceRows: { type: Array, default: () => [] },
   visibleKeys: { type: Array, default: () => [] },
   className: {
@@ -290,6 +293,9 @@ const isFullscreen = ref(false);
 const formRef = ref();
 const validating = ref(false);
 const reading = ref(false);
+const acknowledged = ref(false);
+watch(() => props.unknownInsert, () => { acknowledged.value = false; }, { flush:"sync" });
+const guardInsert = computed(() => !!props.unknownInsert && !acknowledged.value);
 const busy = computed(() => props.saving || validating.value || reading.value);
 const visible = ref(props.modelValue);
 const formState = reactive({});
@@ -628,7 +634,7 @@ async function confirmExit(done) {
   if (busy.value) return;
   if (localKeys.value.length) {
     try {
-      await ElMessageBox.confirm("本次尚有未保存的改动。关闭后将丢弃这些改动。", "放弃本条草稿？",
+      await ElMessageBox.confirm(props.unknownInsert ? "本次写入结果未确认。关闭只丢弃本地草稿，不会撤销可能已写入的记录。" : "本次尚有未保存的改动。关闭后将丢弃这些改动。", "放弃本条草稿？",
         { confirmButtonText: "放弃草稿", cancelButtonText: "继续填写", type: "warning" });
     } catch { return; }
   }
@@ -726,7 +732,7 @@ const fieldRules = (field, key) => [
  * @returns {Promise<void>} 校验成功后触发 onOk；失败时保留弹窗和字段提示。
  */
 const handleOk = async (again = false) => {
-  if (busy.value || remote.value) return;
+  if (busy.value || remote.value || guardInsert.value) return;
   const partial = props.business && props.type === "edit";
   if (partial && (!version.value || !localKeys.value.length)) {
     message.value = "请核对记录版本和修改项";
