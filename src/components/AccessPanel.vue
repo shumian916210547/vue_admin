@@ -9,9 +9,42 @@
       </div>
       <p v-if="error" role="alert">{{ error }}</p>
       <fieldset :disabled="busy">
-        <template v-if="mode === 'inspect'">
+        <template v-if="mode === 'backlog' && admin">
+          <p>每项单独统计，可能重叠。逾期按当前环节等待满 168 小时计算。复查取每人每页最后一次登记，不会自动改权。</p>
+          <el-button size="small" @click="switchTo('backlog')">刷新概览</el-button>
+          <div class="access__cards" v-if="stats">
+            <button v-for="[key, title, tab] in metrics" :key="key" type="button" @click="drill(tab, key)">
+              <strong>{{ stats[key] }}</strong> {{ title }}
+            </button>
+          </div>
+        </template>
+        <template v-else-if="mode === 'timeline' && admin">
+          <el-button size="small" @click="back">返回原清单</el-button>
+          <p>办理轨迹 · {{ anchor.memberName }}（{{ anchor.person }}） · 页面 {{ anchor.page_id }}</p>
+          <p>此处按登记时间展示申请和复查。权限实际生效以实时查询为准。</p>
+          <article v-for="item in rows?.items" :key="item.id + item.event">
+            <strong>{{ events[item.event] }} · {{ item.class_name }}</strong>
+            <p>{{ time(item.at) }} · 经办 {{ item.actor }}</p>
+            <p v-if="item.capability">{{ intent(item.requested, item.capability) }}</p>
+            <p>{{ item.note }}</p>
+            <small>单号 {{ item.id }}</small>
+          </article>
+          <div v-if="rows" class="access__bar">
+            <el-button size="small" :disabled="page === 1" @click="loadTrail(page - 1)">上一页</el-button>
+            第 {{ page }} 页
+            <el-button size="small" :disabled="!rows.more" @click="loadTrail(page + 1)">下一页</el-button>
+          </div>
+        </template>
+        <template v-else-if="mode === 'inspect'">
           <p>{{ admin ? "核对实际授权，登记复查结论。仅显示本企业普通成员。" : "查看岗位已分配的业务页。缺少页面时请联系企业管理员。" }}</p>
-          <label v-if="admin">普通成员
+          <div v-if="admin" class="access__bar">
+            <label>成员搜索<input v-model.trim="term" maxlength="65" placeholder="姓名片段或 #完整标识" @keyup.enter="search(1, term)"></label>
+            <el-button size="small" @click="search(1, term)">查找成员</el-button>
+            <el-button size="small" :disabled="number === 1" @click="search(number-1, directoryTerm)">上一组</el-button>
+            <el-button size="small" :disabled="!more" @click="search(number+1, directoryTerm)">下一组</el-button>
+          </div>
+          <p v-if="admin && !busy" role="status">{{ directoryTerm || "全部在用成员" }} · 第 {{ number }} 组 · {{ people.length }} 人</p>
+          <label v-if="admin && people.length">普通成员
             <select v-model="person" aria-label="选择普通成员" @change="choose">
               <option value="" disabled>请选择成员</option>
               <option v-for="item in people" :key="item.id" :value="item.id">{{ item.name }} · {{ item.id }}</option>
@@ -68,10 +101,39 @@
             </select>
             <el-button size="small" @click="refresh(1)">刷新列表</el-button>
           </div>
+          <details>
+            <summary>组合查找</summary>
+            <div class="access__grid">
+              <label v-if="admin">成员标识<input v-model.trim="draft.person" maxlength="64" placeholder="精确标识"></label>
+              <label>业务表标识<input v-model.trim="draft.className" maxlength="128" placeholder="完整表名"></label>
+              <label v-if="cases">申请操作<select v-model="draft.capability">
+                <option value="">不限操作</option><option v-for="op in ['insert','edit','remove']" :key="op" :value="op">{{ names[op] }}</option>
+              </select></label>
+              <label v-if="cases">变更方向<select v-model="draft.direction">
+                <option value="">全部方向</option><option value="add">增加</option><option value="return">交回</option>
+              </select></label>
+            </div>
+            <div class="access__bar">
+              <el-button size="small" @click="apply">应用组合</el-button>
+              <el-button size="small" @click="clearFilter">清空条件</el-button>
+            </div>
+          </details>
+          <p v-if="appliedLabel">生效条件 · {{ appliedLabel }}</p>
+          <template v-if="admin && rows?.items.length">
+            <details>
+              <summary>导出当页凭据</summary>
+              <p>仅本页所列办理信息与标识，排除自由文本、组织范围与成员姓名。导出后请妥善保管。</p>
+              <el-button size="small" @click="download">下载当页台账</el-button>
+            </details>
+          </template>
           <p v-if="rows && !rows.items.length" role="status">当前条件下没有记录</p>
           <article v-for="row in rows?.items" :key="row.id">
             <strong>{{ row.pageName || row.class_name }} · {{ cases ? states[row.state] : row.decision === 'adjust' ? "需要调整" : "建议保留" }}</strong>
             <p>{{ row.memberName || "本人" }} · {{ time(row.created_at) }}</p>
+            <div v-if="admin" class="access__bar">
+              <el-button size="small" @click="trail(row)">办理轨迹</el-button>
+              <el-button size="small" @click="renew(row)">发起新复查</el-button>
+            </div>
             <details><summary>核对标识</summary>{{ row.class_name }} · 成员 {{ row.person }} · 页面 {{ row.page_id }}</details>
             <template v-if="cases">
               <p>{{ intent(row.requested, row.capability) }} · {{ row.reason }}</p>
@@ -95,7 +157,11 @@
               <p>{{ row.reviewer }} · {{ row.reason }}</p>
               <p>{{ describe(row.captured) }}</p>
               <p>{{ Number(row.version_rank) > 1 ? "已被新结论替代" : row.due ? "已到复查日期" : "下次复查" }} · {{ time(row.due_at) }}</p>
-              <el-button size="small" @click="compare(row)">比对现行权限</el-button>
+              <div class="access__bar">
+                <el-button size="small" @click="compare(row)">比对现行权限</el-button>
+                <el-button size="small" @click="previous(row)">对比上次登记</el-button>
+              </div>
+              <p v-if="prior[row.id]" class="access__compare" role="status">{{ prior[row.id] }}</p>
             </template>
             <div v-if="checked[row.id]" class="access__compare" role="status">
               <strong v-if="!cases">{{ checked[row.id].changed ? "授权已有变化" : "与登记一致" }}</strong>
@@ -116,11 +182,12 @@
 <script setup>
 import { ref, computed } from "vue";
 import { ElMessageBox } from "element-plus";
+import { CsvSheet } from "@/utils/csv";
 import { request } from "@/service/api-client";
 import { getCurrentAuthContext } from "@/service/parse-client";
 
 const admin = Boolean(getCurrentAuthContext()?.isAdmin);
-const sections = admin ? { inspect: "成员核对", cases: "变更办理", certificates: "复查台账" } : { inspect: "权限自查", cases: "我的申请" };
+const sections = admin ? { inspect: "成员核对", cases: "变更办理", certificates: "复查台账", backlog: "待办概览" } : { inspect: "权限自查", cases: "我的申请" };
 const states = { open: "待处理", accepted: "已批准待核验", denied: "已拒绝", cancelled: "已撤回", stopped: "已停止", verified: "已核验结案" };
 const names = { query: "查询", insert: "新增", edit: "编辑", remove: "删除" };
 const shown = ref(false), busy = ref(false), error = ref("");
@@ -136,8 +203,105 @@ const changes = computed(() => {
 const decision = ref("retain"), days = ref(90), capability = ref("edit"), reason = ref("");
 const mode = ref("inspect"), rows = ref(null), page = ref(1), filter = ref("all"), comments = ref({}), checked = ref({});
 const cases = computed(() => mode.value === "cases");
-const filters = computed(() => cases.value ? { all: "全部状态", ...states } :
-  { all: "最近结论", due: "已到期", adjust: "待调整", history: "全部历史" });
+const filters = computed(() => cases.value ? { all: "全部状态", ...states, stale: "当前环节已等七天" } :
+  { all: "最近结论", due: "已到期", soon: "七天内到期", adjust: "待调整", history: "全部历史" });
+
+const metrics = [["open", "待处理申请", "cases"], ["accepted", "已批待核验", "cases"], ["stale", "当前环节等待满七天", "cases"],
+  ["due", "复查到期", "certificates"], ["soon", "七天内到期", "certificates"], ["adjust", "建议调整", "certificates"]];
+const events = { ...states, submitted: "提交申请", retain: "复查建议保留", adjust: "复查建议调整" };
+const prior = ref({});
+const stats = ref(null), anchor = ref(null), source = ref(null);
+const term = ref(""), directoryTerm = ref(""), number = ref(1), more = ref(false);
+const draft = ref({}), applied = ref({});
+const appliedLabel = computed(() => {
+  const { person, className, capability, requested } = applied.value;
+  return [person, className, names[capability], requested === undefined ? "" : requested ? "增加" : "交回"].filter(Boolean).join(" · ");
+});
+
+/** @param {number} index 目标页。 @param {string} text 已确认的搜索条件。 @returns {Promise<void>} 清除原成员意见后再请求，成员变更不能沿用快照。 */
+async function directory(index, text) {
+  reset();
+  people.value = [];
+  pageId.value = person.value = "";
+  info.value = null;
+  number.value = index;
+  directoryTerm.value = text;
+  more.value = false;
+  const data = await send("directory", { term: text, page: index });
+  people.value = data.people;
+  more.value = data.more;
+}
+/** @param {number} index 页号。 @param {string} text 姓名片段或 #标识。 @returns {void} 显式搜索。 */
+function search(index, text) { run(() => directory(index, text)); }
+/** @param {string} tab 申请或复查。 @param {string} key 汇总条件。 @returns {void} 按概览的同一口径查看首屏。 */
+function drill(tab, key) {
+  run(async () => { clear(); mode.value = tab; filter.value = key; await list(1); });
+}
+/** @returns {void} 仅采纳明确应用的组合条件。 */
+function apply() {
+  const { person, className, capability, direction } = draft.value;
+  applied.value = { ...(admin && person ? { person } : {}), ...(className ? { className } : {}),
+    ...(cases.value && capability ? { capability } : {}), ...(cases.value && direction ? { requested: direction === "add" } : {}) };
+  refresh(1);
+}
+/** @returns {void} 清空状态和额外筛选。 */
+function clearFilter() { draft.value = {}; filter.value = "all"; apply(); }
+/** @param {number} index 轨迹页码。 @returns {void} 仅核对当前企业的成员与页面。 */
+function loadTrail(index) {
+  run(async () => {
+    rows.value = null;
+    page.value = index;
+    rows.value = await send("timeline", { person: anchor.value.person, pageId: anchor.value.page_id, page: index });
+  });
+}
+/** @param {object} row 已授权的清单行。 @returns {void} 记住分页与筛选，不保留旧核对结论和处理意见。 */
+function trail(row) {
+  source.value = { mode: mode.value, page: page.value };
+  anchor.value = row;
+  mode.value = "timeline";
+  prior.value = {};
+  comments.value = {};
+  checked.value = {};
+  loadTrail(1);
+}
+/** @returns {void} 以原条件从服务端重新加载清单。 */
+function back() { mode.value = source.value.mode; anchor.value = null; refresh(source.value.page); }
+/** @returns {void} 下载当前展示页的结构化审计字段，排除自由文本与权限快照。 */
+function download() {
+  const columns = ["单号", "成员标识", "页面标识", "业务表", "登记时间 UTC", ...(cases.value ?
+    ["操作", "方向", "状态", "办理人", "决定时间 UTC", "核验人", "结束时间 UTC"] : ["复查人", "结论", "到期 UTC", "是否最新"])];
+  const values = rows.value.items.map((row) => [row.id, row.person, row.page_id, row.class_name, row.created_at, ...(cases.value ?
+    [names[row.capability], row.requested ? "增加" : "交回", states[row.state], row.reviewer, row.decided_at, row.verified_by, row.finished_at] :
+    [row.reviewer, events[row.decision], row.due_at, Number(row.version_rank) === 1 ? "是" : "否"])]);
+  new CsvSheet(columns, values).download((cases.value ? "变更办理" : "复查台账") + "-第" + page.value + "页.csv");
+}
+/** @param {object} row 选中复查。 @returns {void} 从服务端获取相邻两次快照的增减，旧数据无上次登记时明确提示。 */
+function previous(row) {
+  run(async () => {
+    delete prior.value[row.id];
+    const { previous: d } = await send("previous", { id: row.id });
+    if (!d) { prior.value[row.id] = "这是首次登记"; return; }
+    const diff = [d.target && "业务表变化", d.role && "岗位变化", d.scope && "组织范围变化",
+      ...d.gained.map((key) => "增加" + names[key]), ...d.lost.map((key) => "失去" + names[key])].filter(Boolean);
+    prior.value[row.id] = "相比上次 " + time(d.at) + " · " + events[d.from] + " → " + events[d.to] + " · " + (diff.join("、") || "授权未变化");
+  });
+}
+/** @param {object} row 历史登记或申请。 @returns {void} 用在线状态发起新复查，禁止页面改绑后沿用旧目标，不复制既有结论。 */
+function renew(row) {
+  run(async () => {
+    const fresh = await send("inspect", { person: row.person, pageId: row.page_id });
+    if (fresh.className !== row.class_name) { error.value = "页面目标已改变，请重新选择"; return; }
+    const assigned = await send("pages", { person: row.person });
+    clear();
+    mode.value = "inspect";
+    term.value = directoryTerm.value = "#" + row.person;
+    people.value = [{ name: row.memberName, id: row.person }];
+    person.value = row.person;
+    pageId.value = row.page_id;
+    info.value = assigned;
+    snapshot.value = fresh;
+  });
+}
 
 /** @param {boolean} wanted 是否获取。 @param {string} key 写权限。 @returns {string} 变更方向与权限。 */
 function intent(wanted, key) { return (wanted ? "申请增加" : "申请交回") + names[key] + "权"; }
@@ -172,10 +336,17 @@ function reset() {
 /** @returns {void} 清除上次操作，禁止跨页复用意见。 */
 function clear() {
   reset();
+  anchor.value = source.value = stats.value = null;
+  term.value = directoryTerm.value = "";
+  draft.value = {};
+  applied.value = {};
+  number.value = 1;
+  more.value = false;
   people.value = [];
   info.value = rows.value = null;
   error.value = pageId.value = person.value = "";
   comments.value = {};
+  prior.value = {};
   checked.value = {};
   filter.value = "all";
   page.value = 1;
@@ -184,17 +355,19 @@ function clear() {
 async function list(index) {
   rows.value = null;
   comments.value = {};
+  prior.value = {};
   checked.value = {};
   page.value = index;
-  rows.value = await send(mode.value, { filter: filter.value, page: index });
+  rows.value = await send(mode.value, { ...applied.value, filter: filter.value, page: index });
 }
 /** @param {string} key 标签。 @returns {void} 按需加载当前入口。 */
 function switchTo(key) {
   run(async () => {
     clear();
     mode.value = key;
-    if (key !== "inspect") await list(1);
-    else if (admin) people.value = (await send("people")).people;
+    if (key === "backlog") stats.value = await send("backlog");
+    else if (key !== "inspect") await list(1);
+    else if (admin) await directory(1, "");
     else info.value = await send("pages");
   });
 }
@@ -261,7 +434,13 @@ function act(action, row) {
   });
 }
 </script>
-<style scoped>
+<style scoped lang="scss">
+.access__cards, .access__grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit,minmax(min(100%,145px),1fr)); margin: 8px 0; }
+.access__cards button { border: 1px solid var(--el-border-color); border-radius: 10px; padding: 12px; cursor: pointer; color: inherit; background: var(--el-fill-color-light); font: inherit; }
+.access__cards strong { display: block; font-size: 1.6rem; color: var(--el-color-primary); }
+.access__cards button:focus-visible { outline: 2px solid var(--el-color-primary); }
+.access details { min-width: 0; }
+.access summary { padding: 5px 0; }
 .access { display: grid; gap: 12px; overflow-wrap: anywhere; line-height: 1.55; min-width: 0; }
 .access :is(fieldset, article) { display: grid; gap: 10px; min-width: 0; margin: 0; padding: 0; border: 0; }
 .access article { padding: 12px; border: 1px solid var(--el-border-color); border-radius: 10px; }
