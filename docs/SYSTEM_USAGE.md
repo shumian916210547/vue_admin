@@ -69,10 +69,20 @@ flowchart TD
 2. 已构建的生产环境：在 `vue_admin/public/config.js`（构建后为 `dist/config.js`）中设置 `mapKey`。
 3. 在高德开放平台为该 Key 配置允许来源域名。
 
-首页天气默认读取 `public/config.js` 中的 `weather` 对象，默认值为北京坐标和 Open-Meteo 无密钥天气服务：
+**示例服务的使用限制**（2026-12-27 PST 查阅）。[Open-Meteo Free API](https://open-meteo.com/en/terms) 仅限非商业用途。[ipapi.co 免费试用](https://ipapi.co/pricing/) 仅供测试与开发，不可用于生产。上线前重新核对服务条款、数据处理、网络出口及配额。无密钥访问不代表获得商业授权。
+
+未选定合规供应商时，请在 Web 的 `config.js` 中显式设置 `weather.enabled`、`weather.allowIp`、`weather.allowDevice` 和 `mapEnabled` 为布尔值 `false`。保留站点自身的同源 API 设置。需要服务时，逐项启用已批准的端点或经批准的受控网关，并在服务端保管供应商密钥。浏览器中公开的 `config.js`、打包代码和 URL 都不得含服务端密钥。网关仍须满足上游使用条款。
+
+这些开关适用于 Web #89 起的主干。Web v0.13.0 及更早版本没有这套保护，可能自动发起请求。升级前和回退时请在网络出口限制外连，旧标签页也应纳入检查。
+
+[关闭外部服务的 Web 示例](config.restricted.example.js) 供比对。将审核后的配置作为站点 `/config.js` 发布，保留自有设置。用新浏览器确认该文件返回 200 且未沿用缓存，检查从登录、刷新概览到打开业务表和导出过程中没有外部天气、定位或地图请求。
+
+首页天气读取 `public/config.js` 中的 `weather` 对象。仓库公开示例保留原配置，部署时请按上面的限制调整。
 
 | 配置项 | 说明 |
 | --- | --- |
+| `weather.enabled` | 控制天气卡片，设为 `false` 关闭。 |
+| `weather.allowIp` / `weather.allowDevice` | 分别控制 IP 城市和设备定位来源。 |
 | `weather.apiBase` | 天气服务地址，默认 `https://api.open-meteo.com/v1/forecast`。 |
 | `weather.ipApi` | 仅在手选 IP 城市时请求的公开端点，默认 https://ipapi.co/json/。 |
 | `weather.latitude` / `weather.longitude` | 城市坐标，单位为十进制度。 |
