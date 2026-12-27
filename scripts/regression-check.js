@@ -471,3 +471,13 @@ console.log("PASS 表头生成、字段冲突保留、显式采纳、容量与�
 assert.throws(() => drafts.readBlueprint(JSON.stringify({ format: "admin-fields-v1", fields: [{ ...parsed[0], type: ["Number"] }] })));
 assert.throws(() => drafts.readBlueprint(JSON.stringify({ format: "admin-fields-v1", fields: [parsed[0]], ignored: "名".repeat(12000) })));
 console.log("PASS 不接受数组型字段类型和超出 UTF-8 字节限制的 JSON");
+
+{
+  const { viewDiff } = loadSource("utils/viewDiff.mjs",{});
+  const view = { where: { status: ["私密一","私密二"], q: [0,5] }, exact: {}, columns: ["a","b","c"], density: "small", pageSize: 10 };
+  assert.deepEqual(viewDiff({ view },{ ...view, where: { ...view.where, status: ["私密二","私密一"] } }),["条件与布局一致"]);
+  const diff = viewDiff({view},{ ...view, columns: ["c","d","a"], where: { q: [1,2], level: false } },{ mode: "cards" });
+  assert.equal(diff.length,7);
+  assert(!JSON.stringify(diff).includes("私密"));
+  console.log("PASS 视图对照忽略清单顺序，辨认零与否、列增减、排序和卡片差异且不输出条件值");
+}
