@@ -2,10 +2,11 @@ import { request } from "./api-client";
 
 /**
  * 读取当前企业仍有有效管理端会话的在线成员设备列表。
+ * @param {AbortSignal} [signal] 换页或卸载取消本次加载。
  * @returns {Promise<{sessions: Array<Record<string, unknown>>, count: number}>} 脱敏在线会话数据；不含 JWT 或内部 sessionId。
  * @throws {Error} 会话失效、权限不足或 BFF 请求失败时抛出统一错误。
  */
-export const getOnlineMemberSessions = () => request({ method: "get", url: "/online-members" });
+export const getOnlineMemberSessions = (signal) => request({ method: "get", url: "/online-members", signal });
 
 /**
  * 撤销目标成员的全部管理端会话，使其下一次 API 请求立即失效。
