@@ -63,15 +63,20 @@
             :current="info.policy" :choices="choices" @lock="working = $event" @saved="updated" />
           <template v-if="tab === 'rules'">
             <p>企业规则版本 {{ info.policy.revision }}。导入时执行，也可检查当前查询。单条编辑沿用原有校验。重复检查仅覆盖当前授权范围，不是数据库唯一约束。</p>
+            <p v-if="info.extendedRules">零和否都是已填。比较只核对两列都有值的行。周一至周五按 UTC 判断，未扣除节假日。含新方式的规则请使用配套版本维护。</p>
             <div v-for="(row, index) in rules" :key="index" class="intake__tools">
-              <select v-model="row.key" aria-label="规则字段" :disabled="!info.admin">
+              <select v-model="row.key" @change="changeColumn(row)" aria-label="规则字段" :disabled="!info.admin">
                 <option v-for="col in info.columns" :key="col.key" :value="col.key">{{ col.label }} · {{ col.type }}</option>
               </select>
-              <select v-model="row.kind" aria-label="检查方式" :disabled="!info.admin">
-                <option v-for="[id, title] in choices" :key="id" :value="id">{{ title }}</option>
+              <select v-model="row.kind" @change="row.value = ''" aria-label="检查方式" :disabled="!info.admin">
+                <option v-for="[id, title] in allowedRules(row, info.columns, info.extendedRules)" :key="id" :value="id">{{ title }}</option>
               </select>
-              <el-input v-if="!['required','unique'].includes(row.kind)" v-model="row.value" aria-label="规则参数" :disabled="!info.admin"
-                :placeholder="row.kind === 'oneOf' ? '用 | 分隔' : '请输入数值'" maxlength="160" />
+              <select v-if="linkedRules.has(row.kind)" v-model="row.value" aria-label="关联字段" :disabled="!info.admin">
+                <option value="">选择另一列</option>
+                <option v-for="col in related(row, info.columns)" :key="col.key" :value="col.key">{{ col.label }} · {{ col.key }}</option>
+              </select>
+              <el-input v-else-if="!['required','unique','weekday'].includes(row.kind)" v-model="row.value" aria-label="规则参数" :disabled="!info.admin"
+                :placeholder="row.kind === 'oneOf' ? '用 | 分隔' : row.kind === 'prefix' ? '请输入字面前缀' : row.kind === 'step' ? '正数，如 0.25' : '请输入数值'" maxlength="160" />
               <el-button v-if="info.admin" size="small" text @click="rules.splice(index,1)">移除规则</el-button>
             </div>
             <div v-if="info.admin" class="intake__tools">
@@ -138,13 +143,18 @@ import IntakeRepair from "@/components/IntakeRepair.vue";
 import { draftRows, project } from "@/utils/repairs.mjs";
 import PolicyHistory from "@/components/PolicyHistory.vue";
 import { intakeRequest } from "@/service/base.service";
+import { ruleChoices as choices, linkedRules, related, allowedRules } from "@/utils/policy.mjs";
 import { CsvSheet } from "@/utils/csv";
 import { align, parseSheet } from "@/utils/intake.mjs";
 
 const props = defineProps({ query: Object, busy: Boolean });
 const emit = defineEmits(["changed"]);
 const states = { processing: "处理中", committed: "已入账", uncertain: "待核实" };
-const choices = [["required", "必填"], ["unique", "不重复"], ["min", "数值最小值"], ["max", "数值最大值"], ["length", "文本最长字符数"], ["oneOf", "文本允许值"]];
+/** @param {object} row 当前规则草稿。 @returns {void} 换字段时清除旧参数及不兼容的检查方式。 */
+function changeColumn(row) {
+  row.value = "";
+  if (!allowedRules(row, info.value.columns, info.value.extendedRules).some(([kind]) => kind === row.kind)) row.kind = "required";
+}
 const notice = ref("");
 const shown = ref(false), working = ref(false), failure = ref(""), info = ref(null), tab = ref("");
 const text = ref(""), mapping = ref([]), organization = ref(""), sheet = ref(null), checked = ref(null);
