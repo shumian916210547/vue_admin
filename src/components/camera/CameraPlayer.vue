@@ -53,7 +53,8 @@ async function load() {
   }
   let Hls;
   try {
-    Hls = (await import("hls.js")).default;
+    // 对应 BFF 固定转码的单路 H.264 视频。引入复合音轨、字幕、加密或 HEVC 前须复核构建选择。
+    Hls = (await import("hls.js/light")).default;
   } catch {
     if (ticket !== generation || props.source !== source) return;
     error.value = "无法加载直播组件，请检查网络并刷新页面";
