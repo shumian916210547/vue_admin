@@ -415,6 +415,10 @@ watch(
       version.value = props.editState.updatedAt;
       completed.value = 0;
       focusNext = false;
+      if (suggestion && props.className === "Module" && props.type === "add") {
+        formState.routes = [suggestion];
+        suggestion = "";
+      }
       void loadAllSelectOptions();
     }
   }
@@ -632,7 +636,10 @@ async function confirmExit(done) {
   else visible.value = false;
 }
 
-defineExpose({ continueEntry, checkLatest });
+let suggestion = "";
+/** @param {string} id 本次显式选择的动态路由标识。 @returns {void} 只影响下一次开启模块草稿，复用原路由选项和保存验证。 */
+function suggestRoute(id) { if (props.className === "Module" && !visible.value) suggestion = id; }
+defineExpose({ continueEntry, checkLatest, suggestRoute });
 
 /**
  * 读取一个关联数据源并缓存副本，避免重复打开弹窗产生无意义请求。

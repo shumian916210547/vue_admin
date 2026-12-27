@@ -21,7 +21,21 @@
           </el-button>
         </div>
       </header>
-      <SetupBar ref="guide" :organizations="organizations" :members="members" :fetching="memberLoading || loading" />
+      <SetupBar ref="guide" :organizations="organizations" :members="members" :fetching="memberLoading || loading">
+        <template #default="{ page, blocked }">
+          <section v-if="page.choices" class="member-page__suggest" aria-label="本页单页岗位">
+            <strong>本页单页岗位</strong>
+            <span v-if="page.choices.limited">候选较多，请在岗位管理核实后手动选择。</span>
+            <span v-else-if="!page.choices.items.length">未找到仅查看或填报本页的岗位。请核对岗位配置。</span>
+            <template v-else>
+              <span>仅列查看或填报岗位。选择只会打开新成员草稿。</span>
+              <button type="button" v-for="item in page.choices.items" :key="item.id"
+                :disabled="blocked || !!loadError || !organizations.length || positionName(item.id) !== item.name"
+                @click="draftMember(item, page.pageId)">以{{ item.name }}新增成员 · {{ item.insert ? "查看和新增" : "仅查看" }}</button>
+            </template>
+          </section>
+        </template>
+      </SetupBar>
 
       <el-alert
         v-if="loadError"
@@ -175,9 +189,11 @@
       v-model="memberModal.visible"
       :title="memberModal.mode === 'create' ? '新增成员账号' : '编辑成员与授权'"
       :width="780"
+      :close-on-click-modal="!memberModal.submitting" :close-on-press-escape="!memberModal.submitting"
+      :show-close="!memberModal.submitting"
       @close="closeMemberModal"
     >
-      <el-form size="small" ref="memberFormRef" :model="memberForm" :rules="memberRules" label-position="top">
+      <el-form size="small" ref="memberFormRef" :disabled="memberModal.submitting" :model="memberForm" :rules="memberRules" label-position="top">
         <el-row :gutter="12">
           <el-col :xs="24" :md="12">
             <el-form-item label="登录账号" prop="username">
@@ -203,7 +219,7 @@
           </el-col>
         </el-row>
         <el-form-item label="岗位" prop="roleId">
-          <el-select size="small" v-model="memberForm.roleId" placeholder="请选择岗位">
+          <el-select size="small" v-model="memberForm.roleId" :disabled="!!choice" placeholder="请选择岗位">
             <el-option
               v-for="option in positionOptions"
               :key="option.value"
@@ -211,6 +227,7 @@
               :value="option.value"
             />
           </el-select>
+          <p v-if="choice" role="status" class="form-item-help">本页单页岗位 · {{ choice.insert ? "查看和新增" : "仅查看" }}。保存前重新核对岗位，需换岗请取消后重开。</p>
           <p class="form-item-help">每名成员只能设置一个岗位；岗位决定可访问的业务页面和页面内按钮。</p>
         </el-form-item>
         <el-form-item label="关联组织" prop="organizationIds">
@@ -266,7 +283,7 @@
         </el-row>
       </el-form>
       <template #footer>
-        <el-button size="small" @click="closeMemberModal">取消</el-button>
+        <el-button size="small" :disabled="memberModal.submitting" @click="closeMemberModal">取消</el-button>
         <el-button size="small" type="primary" :loading="memberModal.submitting" @click="submitMember">保存</el-button>
       </template>
     </el-dialog>
@@ -311,6 +328,23 @@ const tree = ref([]);
 const members = ref([]);
 const memberTotal = ref(0);
 const memberFormRef = ref();
+const choice = ref(null);
+/** @param {object} item 管理员点选的岗位简表。 @param {string} pageId 当前开通目标。 @returns {void} 仅预填岗位，不选择组织、数据范围或管理员权限。 */
+function draftMember(item, pageId) {
+  if (memberModal.visible || memberModal.submitting || positionName(item.id) !== item.name) return;
+  openMemberModal("create");
+  choice.value = { ...item, pageId };
+  memberForm.roleId = item.id;
+}
+/** @returns {Promise<boolean>} 仅快捷起草时复核实时目录。目标、岗位、名称或授权变化均要求重选。正式保存仍由 BFF 授权。 */
+async function confirmChoice() {
+  const selected = choice.value;
+  if (!selected) return true;
+  if (selected.id !== memberForm.roleId || !await guide.value?.refresh()) return false;
+  const active = guide.value.page;
+  return active?.pageId === selected.pageId && active?.choices?.items.some(item =>
+    item.id === selected.id && item.name === selected.name && item.insert === selected.insert);
+}
 const memberModal = reactive({ visible: false, mode: "create", submitting: false });
 const memberQuery = reactive({
   keyword: "",
@@ -519,6 +553,7 @@ const resetMemberForm = () => {
  * @returns {void} 更新表单状态并显示弹窗。
  */
 const openMemberModal = (mode, userId = undefined) => {
+  choice.value = null;
   memberModal.mode = mode;
   if (mode === "edit") {
     const member = members.value.find((item) => item.objectId === userId);
@@ -551,6 +586,7 @@ const openMemberModal = (mode, userId = undefined) => {
  * @returns {void} 关闭弹窗并清空表单缓存。
  */
 const closeMemberModal = () => {
+  choice.value = null;
   memberModal.visible = false;
   resetMemberForm();
 };
@@ -560,9 +596,11 @@ const closeMemberModal = () => {
  * @returns {Promise<void>} 保存成功后刷新成员列表并显示统一通知；失败时保留弹窗数据供修正。
  */
 const submitMember = async () => {
+  if (memberModal.submitting || !memberModal.visible) return;
+  memberModal.submitting = true;
   try {
-    await memberFormRef.value?.validate?.();
-    memberModal.submitting = true;
+    await memberFormRef.value.validate();
+    if (!await confirmChoice()) throw new Error("无法确认原岗位权限，请取消后重查配置并重新选择。");
     const payload = {
       username: memberForm.username,
       name: memberForm.name,
@@ -671,6 +709,8 @@ onMounted(() => {
   gap: 0;
   flex-direction: column;
 }
+
+.member-page > .list-page__top { max-height: 54%; overflow-y: auto; overflow-wrap: anywhere; }
 
 .member-page__middle {
   display: flex;
@@ -851,5 +891,10 @@ onMounted(() => {
   .member-page__member-search {
     width: min(100%, 240px);
   }
+}
+.member-page__suggest {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 8px; max-height: 150px; overflow: auto;
+  button { max-width: 100%; min-height: 32px; color: var(--app-primary); background: var(--app-surface); border: 1px solid var(--app-border); border-radius: var(--app-radius-sm); cursor: pointer; overflow-wrap: anywhere; }
+  button:disabled { opacity: .55; cursor: not-allowed; }
 }
 </style>

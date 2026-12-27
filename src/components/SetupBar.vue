@@ -11,6 +11,7 @@
         :type="next === item.path ? 'primary' : 'default'" @click="go(item.path)">{{ item.label }}</el-button>
       <span>{{ advice }}</span>
     </div>
+    <slot v-if="page && !failure" :page="page" :blocked="busy || fetching" />
     <SetupReview v-if="page?.pageId && members" :page="page" :members="members" :organizations="organizations" :blocked="busy || fetching || !!failure" :revision="revision" />
     <div v-if="failure" role="alert">{{ failure }} <el-button link size="small" :disabled="busy" @click="refresh">重新读取</el-button></div>
     <el-dialog v-model="open" append-to-body title="访问诊断" width="min(440px, 92vw)" destroy-on-close @closed="result = null">
@@ -38,7 +39,7 @@ import { request } from "@/service/api-client";
 import { getCurrentAuthContext } from "@/service/parse-client";
 
 import SetupReview from "@/components/SetupReview.vue";
-defineProps({ members: Array, organizations: Array, fetching: Boolean });
+const props = defineProps({ members: Array, organizations: Array, fetching: Boolean });
 const router = useRouter(), route = useRoute();
 const admin = Boolean(getCurrentAuthContext()?.isAdmin);
 const steps = [
@@ -53,7 +54,7 @@ const next = computed(() => route.path === steps[2].path ? "" : !page.value?.mou
 const advice = computed(() => {
   if (route.path === steps[2].path) return "选成员行的「访问诊断」，核对菜单、权限和组织。";
   if (route.path === steps[1].path) return "保存岗位前核对页面和查询权限，再开通成员。";
-  return page.value?.mounted ? "菜单已挂载，请核对岗位权限。" : "将该页加入可见模块，保存后刷新。";
+  return page.value?.mounted ? "菜单已挂载，请核对岗位权限。" : "将该页加入可见模块，保存后自动核对挂载结果。";
 });
 
 /** @param {string} target 固定页面路径。 @returns {void} 通过路由守卫打开原有管理界面，不跳到服务端提供的网址。 */
@@ -82,7 +83,7 @@ async function send(action, extra = {}) {
   } finally { busy.value = false; }
 }
 /** @returns {Promise<boolean>} 恢复本人上次开通目标，无成员写入。 */
-function refresh() { return send("read"); }
+function refresh() { return send("read", props.members ? { seats: true } : {}); }
 /** @returns {Promise<boolean>} 仅清空开通目标，不移除业务页和授权。 */
 function finish() { return send("finish"); }
 /** @param {string} className 已选业务表。 @returns {Promise<void>} 成功后前往模块管理或已有页面的岗位管理。 */
@@ -91,13 +92,13 @@ async function start(className) {
 }
 /** @param {object} row 成员管理当前行。 @returns {Promise<void>} 仅发送 ID，依据当时实际配置展示最小结果。 */
 async function check(row) {
-  if (await send("diagnose", { memberId: row.objectId })) {
+  if (await send("diagnose", { memberId: row.objectId, seats: true })) {
     member.value = row.name || row.username;
     open.value = true;
   }
 }
 onMounted(refresh);
-defineExpose({ start, check, admin, busy, active: computed(() => Boolean(page.value)) });
+defineExpose({ start, check, refresh, page, admin, busy, active: computed(() => Boolean(page.value)) });
 </script>
 
 <style scoped lang="scss">

@@ -26,7 +26,7 @@
     @onPreview="handlePreview"
   >
     <template #top>
-      <slot name="top"></slot>
+      <slot name="top" :draft-module="draftModule"></slot>
       <div v-if="failure" class="page-notice" role="alert">
         <strong>数据加载失败</strong>　<span>{{ failure.message }}</span>
         <el-button v-if="failure.retry" size="small" :disabled="tableLoading" @click="retryQuery">重试这次查询</el-button>
@@ -113,7 +113,7 @@ import { deepClone } from "@/utils/utils";
 import { normalizeEditComponent } from "@/utils/element";
 import { defaultFields } from "@/service/schema.service";
 import { Mixins } from "@/mixins";
-const emit = defineEmits(["add"]);
+const emit = defineEmits(["add", "saved"]);
 const props = defineProps({
   personalViews: Boolean,
   className: {
@@ -390,6 +390,7 @@ const handleDelete = async (arg) => {
     }
     await removeById({ objectId: arg.objectId, className: props.className, ifUpdatedAt: props.personalViews ? arg.updatedAt : undefined });
     if (disposed) return;
+    emit("saved");
     if (props.personalViews) {
       notice.value = "已删除记录";
       pendingRefresh = true;
@@ -436,6 +437,7 @@ const handleOk = async (arg, options = {}) => {
         break;
     }
     if (disposed) return;
+    emit("saved");
     if (props.personalViews) {
       notice.value = formModal.type === "add" ? "已新增记录" : "已保存修改";
       pendingRefresh = true;
@@ -546,6 +548,12 @@ if (props.personalViews) {
 if (!appliedQuery.value) await loadData(queryState);
 
 /* 将组件内方法暴露出来，使其他组件可以访问 */
+/** @param {string} routeId 管理员主动选择的待挂载路由。 @returns {void} 只启动模块新增草稿，沿用现有表单及权限。 */
+function draftModule(routeId) {
+  if (props.className !== "Module" || formModal.show || saving.value || !routeId) return;
+  handleInsert();
+  editor.value?.suggestRoute(routeId);
+}
 defineExpose({ loadData, queryState, tableData });
 </script>
 
