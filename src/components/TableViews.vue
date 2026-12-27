@@ -80,10 +80,31 @@
         <p v-if="feedback" role="alert">{{ feedback }}</p>
         <p v-if="!workspace?.items.length" class="views__hint">保存后可在其他设备打开，设为默认后下次会自动应用。</p>
         <el-input v-if="workspace?.items.length > 3" v-model="keyword" placeholder="搜索视图名称" clearable />
+        <template v-if="workspace?.organizer && workspace.items.length">
+          <div class="views__name">
+            <label>分类
+              <select v-model="category" aria-label="视图分类">
+                <option value="">全部</option><option value="-">未分类</option>
+                <option v-for="name in categoriesUsed" :key="name" :value="'+' + name">{{ name }}</option>
+              </select>
+            </label>
+            <label><input type="checkbox" v-model="staleOnly">仅失效</label>
+            <label><input type="checkbox" v-model="keep">覆盖时保留一份旧配置</label>
+          </div>
+          <p class="views__hint">最多固定三个。固定项优先显示，默认仍决定进入页面时的查询。覆盖默认丢弃旧配置，勾选保留后可恢复一次。恢复只改保存内容，需重新应用。</p>
+        </template>
         <article v-for="item in filtered" :key="item.id" class="views__item">
           <strong>{{ item.name }}{{ workspace.defaultId === item.id ? " · 默认" : "" }}</strong>
           <p v-if="item.stale">字段已变更，请用当前查询覆盖或删除。</p>
           <p v-else>{{ describe(item.view) }}</p>
+          <template v-if="workspace?.organizer">
+            <small v-if="item.pinned || item.category">{{ item.pinned ? "已固定 " : "" }}{{ item.category }}</small>
+            <details v-if="!item.stale && canSave">
+              <summary>与当前查询和布局草稿比较</summary>
+              <p v-for="part in difference(item)" :key="part">{{ part }}</p>
+            </details>
+            <p v-if="item.previous === 'stale'">旧配置不再适用，可清除。</p>
+          </template>
           <div class="views__actions">
             <el-button size="small" type="primary" plain :disabled="item.stale || busy" @click="use(item)">应用</el-button>
             <el-button size="small" :disabled="item.stale && item.id !== workspace.defaultId"
@@ -92,10 +113,17 @@
             </el-button>
             <el-button size="small" @click="edit(item, 'rename')">改名</el-button>
             <el-button size="small" :disabled="!canSave" @click="edit(item, 'replace')">覆盖</el-button>
+            <template v-if="workspace?.organizer">
+              <el-button size="small" @click="edit(item, 'classify')">分类</el-button>
+              <el-button size="small" :disabled="item.stale && !item.pinned" @click="save({ action: item.pinned ? 'unpin' : 'pin', id: item.id })">{{ item.pinned ? '取消固定' : '固定' }}</el-button>
+              <el-button size="small" :disabled="item.stale" @click="edit(item, 'copy')">另存副本</el-button>
+              <el-button v-if="item.previous === 'ready'" size="small" @click="edit(item, 'restore')">恢复上次配置</el-button>
+              <el-button v-if="item.previous" size="small" @click="edit(item, 'forget')">清除旧配置</el-button>
+            </template>
             <el-button size="small" type="danger" text @click="edit(item, 'delete')">删除</el-button>
           </div>
         </article>
-        <p v-if="keyword && !filtered.length">没有匹配的个人视图。</p>
+        <p v-if="(keyword || category || staleOnly) && !filtered.length">没有匹配的个人视图。</p>
       </section>
     </el-dialog>
   </section>
@@ -104,6 +132,7 @@
 <script setup>
 import { computed, ref, watch } from "vue";
 import { ElMessageBox, ElMessage } from "element-plus";
+import { viewDiff } from "@/utils/viewDiff.mjs";
 import { captureView, fetchViews } from "@/service/views";
 
 const props = defineProps({
@@ -147,9 +176,22 @@ const cards = computed(() => mode.value === "table" ? undefined : {
 });
 const canSave = computed(() => !props.busy && !!props.query && !!selected.value.length &&
   (!props.query.sort || selected.value.includes(props.query.sort.field)));
-const filtered = computed(() => (props.workspace?.items || []).filter((item) => item.name.toLowerCase().includes(keyword.value.trim().toLowerCase())));
+const category = ref(""), staleOnly = ref(false), keep = ref(false);
+const categoriesUsed = computed(() => [...new Set((props.workspace?.items || []).map(item => item.category).filter(Boolean))]);
+watch(categoriesUsed, list => {
+  if (category.value.startsWith("+") && !list.includes(category.value.slice(1))) category.value = "";
+});
+const filtered = computed(() => (props.workspace?.items || []).filter(item =>
+  (!category.value || (category.value === "-" ? !item.category : item.category === category.value.slice(1))) &&
+  (!staleOnly.value || item.stale) && item.name.toLowerCase().includes(keyword.value.trim().toLowerCase())));
+const weight = item => (item.pinned ? 2 : 0) + Number(item.id === props.workspace.defaultId);
 const shortcuts = computed(() => (props.workspace?.items || []).filter((item) => !item.stale)
-  .sort((a, b) => Number(b.id === props.workspace.defaultId) - Number(a.id === props.workspace.defaultId)).slice(0, 3));
+  .sort((a, b) => weight(b) - weight(a)).slice(0, 3));
+
+/** @param {object} item 仍有效的本人配置。 @returns {string[]} 仅显示变化要素，不回显条件或查询结果。 */
+function difference(item) {
+  return viewDiff(item, captureView(props.query, selected.value, density.value), cards.value);
+}
 
 /** @param {object} view 本人的有效配置。 @returns {string} 不显示筛选值的摘要，不修改查询。 */
 function describe(view) {
@@ -170,7 +212,8 @@ function reset() {
 
 /** @returns {void} 复制当前已应用布局，打开本地草稿。 */
 function open() {
-  title.value = keyword.value = feedback.value = "";
+  title.value = keyword.value = feedback.value = category.value = "";
+  keep.value = staleOnly.value = false;
   reset();
   if (props.layout) {
     density.value = props.layout.density;
@@ -246,16 +289,29 @@ async function create() {
 async function edit(item, action) {
   const command = { action, id: item.id };
   try {
-    if (action === "rename") {
+    if (["copy","classify"].includes(action)) {
+      const title = action === "copy" ? "给副本命名" : "填写分类，留空移出分类";
+      const result = await ElMessageBox.prompt(title, "个人视图", {
+        inputValue: action === "copy" ? "" : item.category || "", confirmButtonText: "保存", cancelButtonText: "取消",
+      });
+      command.name = result.value || "";
+    } else if (action === "rename") {
       const result = await ElMessageBox.prompt("输入新名称", "修改视图名称", { inputValue: item.name, inputPattern: /\S/, inputErrorMessage: "名称不能为空" });
       command.name = result.value;
     } else {
-      const label = action === "delete" ? "删除" : "用当前查询和布局覆盖";
+      const label = { delete: "删除", restore: "恢复旧配置并丢弃当前保存的设置", forget: "清除旧配置",
+        replace: keep.value && !item.stale ? "保留一版后覆盖" : "覆盖且不保留旧设置" }[action];
       await ElMessageBox.confirm(`确认${label}“${item.name}”？`, "个人视图", { confirmButtonText: "确认", cancelButtonText: "取消" });
-      if (action === "replace") command.view = captureView(props.query, selected.value, density.value);
+      if (action === "replace") {
+        if (keep.value && !item.stale) command.action = "checkpoint";
+        command.view = captureView(props.query, selected.value, density.value);
+      }
     }
   } catch { return; }
-  await save(command);
+  if (await save(command)) {
+    if (action === "copy" || action === "classify") category.value = keyword.value = "";
+    if (action === "replace") keep.value = false;
+  }
 }
 </script>
 
@@ -267,7 +323,10 @@ async function edit(item, action) {
 .views { margin-bottom: 10px; min-width: 0; }
 .views > :deep(.el-button) { max-width: 100%; }
 .views > :deep(.el-button > span) { overflow: hidden; text-overflow: ellipsis; }
-.views__body { display: grid; gap: 12px; max-height: 65dvh; overflow: auto; padding: 2px 6px; overflow-wrap: anywhere; }
+.views__body summary { cursor: pointer; color: var(--app-text); padding-block: 5px; }
+.views__body label { max-width: 100%; }
+.views__body select { max-width: 100%; padding: 5px; border: 1px solid var(--app-border); color: var(--app-ink); background: var(--app-surface); }
+.views__body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; max-height: 65dvh; overflow: auto; padding: 2px 6px; overflow-wrap: anywhere; }
 .views__name { justify-content: space-between; }
 .views__name :deep(.el-input) { flex: 1 1 170px; }
 .views__item, .views__columns { border: 1px solid var(--app-border-soft); padding: 12px; border-radius: var(--app-radius); }
