@@ -15,19 +15,56 @@
       <div class="desk__buttons" aria-label="筛选待办">
         <el-button v-for="choice in filters" :key="choice.id" size="small" :type="filter === choice.id ? 'primary' : 'default'"
           :aria-pressed="filter === choice.id" @click="select(choice.id)">{{ choice.label }} {{ counts[choice.id] }}</el-button>
-        <el-button v-if="filter === 'done' && !word && filtered.length" size="small" text type="danger" :disabled="busy" @click="remove()">清理已完成</el-button>
+        <el-button v-if="filter === 'done' && !word && !narrow && filtered.length" size="small" text type="danger" :disabled="busy" @click="remove()">清理已完成</el-button>
       </div>
       <div class="desk__buttons" v-if="tasks.length > 4 || word">
         <el-input v-model="word" type="search" maxlength="72" clearable size="small" aria-label="检索当前待办分类" placeholder="按标题或页面查找" style="max-width:230px" />
         <span role="status">匹配 {{ filtered.length }} 项</span>
       </div>
-      <p v-if="word && !filtered.length" class="desk__empty">当前分类没有匹配项，请调整关键词。</p>
+      <details v-if="tasks.length || narrow" class="desk__criteria">
+        <summary>按页面、期限与工时筛选{{ narrow ? " · 已启用" : "" }}</summary>
+        <div class="desk__inputs">
+          <label>关联范围<select v-model="criteria.linked" aria-label="待办关联范围">
+            <option value="">全部页面</option>
+            <option value="none">未关联页面</option>
+            <option v-for="item in available" :key="item.id" :value="'id:' + item.id">{{ item.group }} / {{ item.name }}</option>
+            <option v-if="unavailable" :value="criteria.linked" disabled>原页面暂无可用事项</option>
+          </select></label>
+          <label>截止范围<select v-model="criteria.period" aria-label="待办截止范围">
+            <option value="">不限日期</option><option value="none">待安排日期</option>
+            <option value="week">含今天共七天</option><option value="range">指定起止日</option>
+          </select></label>
+          <template v-if="criteria.period === 'range'">
+            <label>开始日<input type="date" v-model="criteria.start" aria-label="截止开始日" /></label>
+            <label>结束日<input type="date" v-model="criteria.end" aria-label="截止结束日" /></label>
+          </template>
+          <label>工时核查<select v-model="criteria.time" aria-label="待办工时核查">
+            <option value="">不限工时</option><option value="missing">未估时</option>
+            <option value="empty">未记实耗</option><option value="over">实耗超出预计</option>
+          </select></label>
+          <label>排序<select v-model="criteria.rank" aria-label="待办顺序">
+            <option value="">截止日优先</option><option value="priority">重要优先</option>
+            <option value="short">预计用时短优先</option><option value="over">超时多优先</option>
+          </select></label>
+        </div>
+        <p v-if="summary" role="status" class="desk__totals">全部匹配共 {{ filtered.length }} 项，含其他段。已估 {{ summary.estimated }} 项共 {{ summary.estimate }} 分钟，
+          已记 {{ summary.recorded }} 项共 {{ summary.spent }} 分钟。<span v-if="summary.comparable">同项可比 {{ summary.comparable }} 项，实耗减预计 {{ summary.delta }} 分钟。</span>
+          <span v-else>暂无同项工时对照。</span>
+        </p>
+      </details>
+      <div v-if="narrow || word" class="desk__buttons">
+        <el-button size="small" @click="resetSearch">清除待办筛选</el-button>
+        <span v-if="review.error" role="alert">{{ review.error }}</span>
+      </div>
+      <p v-if="(word || narrow) && !filtered.length && !review.error" class="desk__empty">当前分类没有匹配项，请调整关键词或条件。</p>
+      <p v-else-if="review.error" class="desk__empty">补齐条件后可继续核对。</p>
       <p v-else-if="!filtered.length" class="desk__empty">{{ filter === "open" ? "没有未完成事项。可添加待办，关联下次要处理的页面。" : "此分类暂无事项。" }}</p>
       <article v-for="item in visible" :key="item.id" class="desk__row">
         <el-checkbox :model-value="item.done" :aria-label="(item.done ? '重新打开' : '完成') + item.title"
           :disabled="busy" @change="sync({ action: 'finish', id: item.id, enabled: $event })" />
         <div class="desk__note">
           <strong>{{ item.title }}</strong>
+          <small v-if="narrow" class="desk__minutes">预计 {{ item.estimate ?? "未填" }} · 实耗 {{ item.spent ?? "未填" }}（分钟）</small>
           <div class="desk__buttons">
             <el-tag v-if="item.priority === 'high'" type="warning" size="small">重要</el-tag>
             <span v-if="item.due" :class="{ 'is-late': !item.done && item.due < today }">
@@ -110,6 +147,7 @@ import { computed, defineAsyncComponent, inject, ref, watch } from "vue";
 import { ElMessageBox } from "element-plus";
 import { Mixins } from "@/mixins";
 import { taskCounts, reconcile } from "@/utils/schedule.mjs";
+import { taskCriteria, taskReview } from "@/utils/task-filter.mjs";
 import { taskList } from "@/service/desk";
 
 const DeskChecklists = defineAsyncComponent(() => import("@/components/DeskChecklists.vue"));
@@ -165,11 +203,32 @@ function resolve(item, remote) {
   conflicts.value = conflicts.value.filter((entry) => entry.key !== item.key);
 }
 const part = ref(0), word = ref("");
-const filtered = computed(() => {
+const criteria = ref(taskCriteria());
+const narrow = computed(() => {
+  const { linked, period, time, rank } = criteria.value;
+  return Boolean(linked || period || time || rank);
+});
+const available = computed(() => {
+  const allowed = new Set(tasks.value.map(row => row.page));
+  return pages.value.filter(item => allowed.has(item.id));
+});
+const unavailable = computed(() => criteria.value.linked.startsWith("id:") && !available.value.some(p => "id:" + p.id === criteria.value.linked));
+const review = computed(() => {
   const list = taskList(tasks.value, today.value, filter.value);
   const q = word.value.trim().toLowerCase();
-  return !q ? list : list.filter((item) => [item.title, byId.value.get(item.page)?.name].some((v) => v?.toLowerCase().includes(q)));
+  const match = !q ? list : list.filter((item) => [item.title, byId.value.get(item.page)?.name].some((v) => v?.toLowerCase().includes(q)));
+  return taskReview(match, criteria.value, today.value);
 });
+const filtered = computed(() => review.value.rows);
+const summary = computed(() => review.value.summary);
+/** @returns {void} 保留当前分类，取消本地检索、排序及分页。 */
+function resetSearch() {
+  word.value = "";
+  criteria.value = taskCriteria();
+  part.value = 0;
+}
+watch(criteria, () => { part.value = 0; }, { deep: true });
+watch(denied, (blocked) => { if (blocked) resetSearch(); });
 const visible = computed(() => expanded.value ? filtered.value.slice(part.value * 8, part.value * 8 + 8) : filtered.value.slice(0, 4));
 watch(word, () => { part.value = 0; });
 watch(filtered, (list) => { part.value = Math.min(part.value, Math.max(0, Math.ceil(list.length / 8) - 1)); });
@@ -177,7 +236,7 @@ watch(filtered, (list) => { part.value = Math.min(part.value, Math.max(0, Math.c
 function expand() { expanded.value = !expanded.value; part.value = 0; }
 
 /** @param {string} key 分类。 @returns {void} 切换列表并收起长列表。 */
-function select(key) { filter.value = key; expanded.value = false; word.value = ""; part.value = 0; }
+function select(key) { filter.value = key; expanded.value = false; part.value = 0; }
 /** @param {object} item 当前授权页面。 @returns {void} 通过已注册的菜单和页签访问。 */
 function visit(item) { if (item) toPage(item.path, "chil" + item.id, item.name); }
 /** @param {object} [item] 省略创建新待办，传入时复制已保存数据。 @returns {void} 打开草稿，不写服务端。 */
@@ -194,7 +253,7 @@ async function save() {
   if (!title?.trim() || busy.value || conflicts.value.length) return;
   if (await sync({ action: id ? "edit" : "add", id, task: { title, due, priority, page: page || null } })) {
     editing.value = false;
-    select(draft.value.done ? "done" : "open");
+    if (!id) { resetSearch(); select("open"); }
   }
 }
 /** @param {string} text 确认内容。 @returns {Promise<boolean>} 取消时为 false，无写入。 */
@@ -206,6 +265,7 @@ async function confirmAction(text) {
 }
 /** @param {object} [item] 省略时只清理本人可见的已完成事项。 @returns {Promise<void>} 确认后删除，冲突保留当前列表。 */
 async function remove(item) {
+  if (!item && (filter.value !== "done" || word.value || narrow.value)) return;
   if (await confirmAction(item ? `确认删除“${item.title}”？` : "确认永久删除本人可见、含其他段在内的全部 " + counts.value.done + " 项已完成事项？")) {
     await sync(item ? { action: "remove", id: item.id } : { action: "clearDone" });
   }
@@ -222,6 +282,30 @@ async function clearRecent() {
 
 <style scoped lang="scss">
 .desk { padding: clamp(14px, 2vw, 24px); background: var(--app-surface); border: 1px solid var(--app-border-soft); border-radius: var(--app-radius); min-width: 0; }
+.desk__criteria { margin: 10px 0; font-size: 13px; }
+.desk__criteria summary { cursor: pointer; color: var(--app-ink); line-height: 2; }
+.desk__inputs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(155px, 100%), 1fr));
+  gap: 10px;
+  margin: 8px 0;
+  label { min-width: 0; }
+  input, select {
+    display: block;
+    margin-top: 4px;
+    box-sizing: border-box;
+    width: 100%;
+    min-height: 34px;
+    min-width: 0;
+    padding-inline: 5px;
+    color: var(--app-ink);
+    background: var(--app-surface);
+    border: 1px solid var(--app-border);
+    border-radius: var(--app-radius-xs);
+  }
+}
+.desk__minutes { display: block; }
+.desk__totals { font-variant-numeric: tabular-nums; line-height: 1.7; color: var(--app-muted); }
 .desk__heading, .desk__buttons, .desk__row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .desk__heading { justify-content: space-between; margin-bottom: 12px; }
 .desk h2 { margin: 0; font-size: 18px; color: var(--app-ink); }
