@@ -18,6 +18,7 @@
           </el-button>
         </div>
       </header>
+      <SetupBar ref="guide" />
 
       <el-alert
         v-if="loadError"
@@ -151,6 +152,8 @@
 </template>
 
 <script setup>
+import SetupBar from "@/components/SetupBar.vue";
+const guide = ref(null);
 import { CircleCheck, Plus, Refresh } from "@element-plus/icons-vue";
 import { computed, onMounted, reactive, ref } from "vue";
 import { ElNotification } from "element-plus";

@@ -9,6 +9,7 @@
         </div>
         <span class="schema-page__count">{{ tableList.length }} 张数据表</span>
       </header>
+      <SetupBar ref="guide" />
 
       <el-form class="schema-page__filters" size="small" @submit.prevent>
       <el-button size="small" type="primary" @click="(tableModal.show = true), (tableModal.type = 'add')"
@@ -94,6 +95,7 @@
         </template>
         <template v-else-if="column.key === 'operation'">
           <div class="schema-page__row-actions">
+            <el-button v-if="guide?.admin" size="small" type="primary" link :disabled="guide.busy" @click="guide.start(row.className)">引导开通</el-button>
             <el-button size="small" @click="generateAPI(row)">生成接口</el-button>
             <el-divider direction="vertical" />
             <el-button size="small" @click="
@@ -142,6 +144,8 @@
 </template>
 
 <script setup>
+import SetupBar from "@/components/SetupBar.vue";
+const guide = ref(null);
 import IndexField from "./index.field.vue";
 import InsertTable from "./insert.table.vue";
 import {

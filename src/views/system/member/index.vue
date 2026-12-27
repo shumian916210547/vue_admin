@@ -21,6 +21,7 @@
           </el-button>
         </div>
       </header>
+      <SetupBar ref="guide" />
 
       <el-alert
         v-if="loadError"
@@ -138,6 +139,7 @@
             <template v-else-if="column.key === 'operation'">
               <div class="member-page__row-actions">
                 <el-button size="small" v-auth="['permission:edit', permissions]" type="primary" link @click="openMemberModal('edit', row.objectId)">编辑与授权</el-button>
+                <el-button v-if="guide?.active" size="small" link type="primary" :disabled="guide.busy" @click="guide.check(row)">访问诊断</el-button>
               </div>
             </template>
             <span v-else>{{ row[column.dataIndex] }}</span>
@@ -264,12 +266,14 @@
 </template>
 
 <script setup>
+import SetupBar from "@/components/SetupBar.vue";
+const guide = ref(null);
 import { OfficeBuilding, Refresh, Search, UserFilled } from "@element-plus/icons-vue";
 import { computed, onMounted, reactive, ref } from "vue";
 
 import MemberReview from "@/components/MemberReview.vue";
 import { Mixins } from "@/mixins";
-import { ElNotification } from "element-plus";
+import { ElMessage, ElNotification } from "element-plus";
 import {
   createOrganizationMember,
   getOrganizationMembers,
@@ -528,7 +532,7 @@ const submitMember = async () => {
     if (memberForm.password) payload.password = memberForm.password;
     if (memberModal.mode === "create") await createOrganizationMember(payload);
     else await updateOrganizationMember(memberForm.objectId, payload);
-    ElNotification.success({ title: "成员管理", message: "成员账号与授权已保存。" });
+    ElMessage.success({ message: "成员账号与授权已保存。", grouping: true, duration: 2000 });
     closeMemberModal();
     await reloadMembers();
   } catch (error) {
@@ -749,7 +753,7 @@ onMounted(() => {
 
 .member-page__row-actions {
   min-height: 24px;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   justify-content: center;
 }
 
