@@ -15,6 +15,7 @@
       <el-button size="small" type="primary" @click="(tableModal.show = true), (tableModal.type = 'add')"
         v-permission="['permission:insert', permissions]">新建</el-button>
 
+      <SchemaCatalog v-if="isAdmin" />
       <div class="schema-page__filter-query">
         <el-form-item label="表格名称" v-permission="['permission:query', permissions]" class="schema-page__filter-item">
           <el-input size="small" placeholder="请输入表格名称" v-model="queryState.name" clearable />
@@ -181,7 +182,8 @@ import {
 import { columns, innerColumns } from "@/config/table.config";
 import { getAPI } from "@/service/functionToString";
 
-import Parse from "@/service/parse-client";
+import Parse, { getCurrentAuthContext } from "@/service/parse-client";
+import SchemaCatalog from "./SchemaCatalog.vue";
 import { computed, onBeforeUnmount, reactive, ref } from "vue";
 import store from "@/store";
 import { Mixins } from "@/mixins";
@@ -189,6 +191,7 @@ import { ElNotification } from "element-plus";
 import { normalizeEditComponent } from "@/utils/element";
 
 const { queryPermission } = Mixins();
+const isAdmin = getCurrentAuthContext()?.isAdmin === true;
 
 /**
  * 查询“数据表管理”页面对应的 Route 元数据标识。
