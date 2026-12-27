@@ -4,6 +4,7 @@
       <h2>我的待办 <small v-if="state">{{ counts.open }} 项未完成</small></h2>
       <div class="desk__buttons">
         <el-button :loading="busy" size="small" @click="sync()">刷新工作台</el-button>
+        <el-button v-if="state?.checklistSupport" size="small" :disabled="busy" @click="lists = true">清单模板</el-button>
         <el-button v-if="state?.planning" size="small" :disabled="busy" @click="planning = true">个人排期</el-button>
         <el-button type="primary" :disabled="!state || busy" size="small" @click="edit()">添加待办</el-button>
       </div>
@@ -13,9 +14,14 @@
       <div class="desk__buttons" aria-label="筛选待办">
         <el-button v-for="choice in filters" :key="choice.id" size="small" :type="filter === choice.id ? 'primary' : 'default'"
           :aria-pressed="filter === choice.id" @click="select(choice.id)">{{ choice.label }} {{ counts[choice.id] }}</el-button>
-        <el-button v-if="filter === 'done' && filtered.length" size="small" text type="danger" :disabled="busy" @click="remove()">清理已完成</el-button>
+        <el-button v-if="filter === 'done' && !word && filtered.length" size="small" text type="danger" :disabled="busy" @click="remove()">清理已完成</el-button>
       </div>
-      <p v-if="!filtered.length" class="desk__empty">{{ filter === "open" ? "没有未完成事项。可添加待办，关联下次要处理的页面。" : "此分类暂无事项。" }}</p>
+      <div class="desk__buttons" v-if="tasks.length > 4 || word">
+        <el-input v-model="word" type="search" maxlength="72" clearable size="small" aria-label="检索当前待办分类" placeholder="按标题或页面查找" style="max-width:230px" />
+        <span role="status">匹配 {{ filtered.length }} 项</span>
+      </div>
+      <p v-if="word && !filtered.length" class="desk__empty">当前分类没有匹配项，请调整关键词。</p>
+      <p v-else-if="!filtered.length" class="desk__empty">{{ filter === "open" ? "没有未完成事项。可添加待办，关联下次要处理的页面。" : "此分类暂无事项。" }}</p>
       <article v-for="item in visible" :key="item.id" class="desk__row">
         <el-checkbox :model-value="item.done" :aria-label="(item.done ? '重新打开' : '完成') + item.title"
           :disabled="busy" @change="sync({ action: 'finish', id: item.id, enabled: $event })" />
@@ -34,7 +40,14 @@
         <el-button size="small" text :disabled="busy" @click="edit(item)">编辑</el-button>
         <el-button size="small" text type="danger" :disabled="busy" @click="remove(item)">删除</el-button>
       </article>
-      <el-button v-if="filtered.length > 4" link type="primary" @click="expanded = !expanded">{{ expanded ? "折叠" : "显示全部事项" }}</el-button>
+      <div v-if="filtered.length > 4" class="desk__buttons">
+        <el-button link type="primary" @click="expand">{{ expanded ? "折叠" : "分段浏览" }}</el-button>
+        <template v-if="expanded && filtered.length > 8">
+          <el-button size="small" :disabled="part === 0" @click="part--">上一段</el-button>
+          <span role="status">第 {{ part + 1 }} / {{ Math.ceil(filtered.length / 8) }} 段</span>
+          <el-button size="small" :disabled="(part+1)*8 >= filtered.length" @click="part++">下一段</el-button>
+        </template>
+      </div>
       <div class="desk__recent">
         <div class="desk__heading">
           <strong>最近访问</strong>
@@ -49,6 +62,7 @@
         </div>
       </div>
     </template>
+    <DeskChecklists v-if="lists" :today="today" @close="lists = false" />
     <DeskAgenda v-if="planning" :today="today" @close="planning = false" />
     <el-dialog v-model="editing" :title="draft.id ? '编辑待办' : '添加待办'" width="min(480px, 94vw)" append-to-body destroy-on-close>
       <el-form label-position="top" @submit.prevent="save">
@@ -96,6 +110,8 @@ import { Mixins } from "@/mixins";
 import { taskCounts, reconcile } from "@/utils/schedule.mjs";
 import { taskList } from "@/service/desk";
 
+const DeskChecklists = defineAsyncComponent(() => import("@/components/DeskChecklists.vue"));
+const lists = ref(false);
 const DeskAgenda = defineAsyncComponent(() => import("@/components/DeskAgenda.vue"));
 const planning = ref(false);
 const props = defineProps({ now: { type: Date, required: true } });
@@ -144,11 +160,20 @@ function resolve(item, remote) {
   if (remote) draft.value[item.key] = item.remote;
   conflicts.value = conflicts.value.filter((entry) => entry.key !== item.key);
 }
-const filtered = computed(() => taskList(tasks.value, today.value, filter.value));
-const visible = computed(() => expanded.value ? filtered.value : filtered.value.slice(0, 4));
+const part = ref(0), word = ref("");
+const filtered = computed(() => {
+  const list = taskList(tasks.value, today.value, filter.value);
+  const q = word.value.trim().toLowerCase();
+  return !q ? list : list.filter((item) => [item.title, byId.value.get(item.page)?.name].some((v) => v?.toLowerCase().includes(q)));
+});
+const visible = computed(() => expanded.value ? filtered.value.slice(part.value * 8, part.value * 8 + 8) : filtered.value.slice(0, 4));
+watch(word, () => { part.value = 0; });
+watch(filtered, (list) => { part.value = Math.min(part.value, Math.max(0, Math.ceil(list.length / 8) - 1)); });
+/** @returns {void} 每次分段重回第一组，避免一次挂载全部 60 个编辑与删除入口。 */
+function expand() { expanded.value = !expanded.value; part.value = 0; }
 
 /** @param {string} key 分类。 @returns {void} 切换列表并收起长列表。 */
-function select(key) { filter.value = key; expanded.value = false; }
+function select(key) { filter.value = key; expanded.value = false; word.value = ""; part.value = 0; }
 /** @param {object} item 当前授权页面。 @returns {void} 通过已注册的菜单和页签访问。 */
 function visit(item) { if (item) toPage(item.path, "chil" + item.id, item.name); }
 /** @param {object} [item] 省略创建新待办，传入时复制已保存数据。 @returns {void} 打开草稿，不写服务端。 */
@@ -177,7 +202,7 @@ async function confirmAction(text) {
 }
 /** @param {object} [item] 省略时只清理本人可见的已完成事项。 @returns {Promise<void>} 确认后删除，冲突保留当前列表。 */
 async function remove(item) {
-  if (await confirmAction(item ? `确认删除“${item.title}”？` : "确认永久删除所有已完成的可见事项？")) {
+  if (await confirmAction(item ? `确认删除“${item.title}”？` : "确认永久删除本人可见、含其他段在内的全部 " + counts.value.done + " 项已完成事项？")) {
     await sync(item ? { action: "remove", id: item.id } : { action: "clearDone" });
   }
 }
