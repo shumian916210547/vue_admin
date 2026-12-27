@@ -98,3 +98,55 @@ export function patchFilter(draft, key, source) {
   } else delete next.where[key];
   return next;
 }
+
+/**
+ * @param {string} text 本地粘贴的单列或制表符矩形，不推断 CSV 引号。
+ * @returns {object} 保留原行的预览，遇到超量或列错位时仅提供错误。没有网络请求。
+ */
+export function selectionGrid(text) {
+  if (text.length > 32768) return { error: "剪贴内容超过 32768 个字符，请分段处理" };
+  const rows = text.split(/\r\n?|\n/);
+  if (rows.length > 500) return { error: "每次最多整理 500 行，请分段处理" };
+  const parts = rows.map((row) => row.split("\t"));
+  const width = parts.find((cells) => cells.length > 1 || cells[0].trim())?.length || 1;
+  if (width > 32) return { error: "最多支持 32 列" };
+  const bad = parts.findIndex((cells) => cells.length !== width && (cells.length > 1 || cells[0].trim()));
+  if (bad >= 0) return { error: `第 ${bad + 1} 行列数不一致，请检查制表符及单元格内换行` };
+  return { parts, width };
+}
+
+/**
+ * @param {object} grid 已分行的粘贴内容。 @param {string[]} prior 当前文本清单原稿。
+ * @param {{column:number,trim:boolean,header:boolean,mode:string}} options 选列从零起，显式去空格、跳过首行和组合方式。
+ * @returns {object} 精确文本集合和来源行诊断。错误、空集和超限不得写回，部分命中不会扩大检索范围。
+ */
+export function composeSelection(grid, prior, { column, trim, header, mode }) {
+  if (grid.error) return { error: grid.error };
+  if (!Number.isInteger(column) || column < 0 || column >= grid.width) return { error: "请确认一列作为检索值" };
+  const seen = new Map();
+  const duplicates = [];
+  const blanks = [];
+  const padded = [];
+  for (let index = header ? 1 : 0; index < grid.parts.length; index++) {
+    const source = grid.parts[index][column] || "";
+    if (!source.trim()) { blanks.push(index + 1); continue; }
+    if (source !== source.trim()) padded.push(index + 1);
+    const value = trim ? source.trim() : source;
+    if (value.length > 200 || /[\x00\r\n]/.test(value) || !value.isWellFormed()) {
+      return { error: `第 ${index + 1} 行包含非法字符或超过 200 字` };
+    }
+    if (seen.has(value)) duplicates.push(`${index + 1}→${seen.get(value)}`);
+    else seen.set(value, index + 1);
+  }
+  if (!seen.size) return { error: "没有可用的检索值" };
+  const before = lines(prior.join("\n"));
+  let values = [...seen.keys()];
+  if (mode === "union") values = [...new Set([...before, ...values])];
+  else if (mode === "intersect") values = before.filter((value) => seen.has(value));
+  else if (mode === "subtract") values = before.filter((value) => !seen.has(value));
+  else if (mode !== "replace") return { error: "请选择组合方式" };
+  if (!values.length) return { error: "组合后为空，已保留原条件" };
+  if (values.length > 30) return { error: `组合后共 ${values.length} 项，最多 30 项，请缩小清单` };
+  if (values.some((v) => v.length > 200 || /[\x00\r\n]/.test(v) || !v.isWellFormed())) return { error: "原清单尚有不合规的内容，请先整理" };
+  return { values, duplicates, blanks, padded };
+}

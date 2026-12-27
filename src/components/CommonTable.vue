@@ -114,8 +114,12 @@
                   <el-checkbox v-if="business && fields[fieldName].type === 'Date' && getEditComponent(fields[fieldName]) === 'ElDatePicker'"
                     class="common-table__mode" :model-value="Array.isArray(where[fieldName])" @change="switchRange(fieldName, $event)"
                   >按日</el-checkbox>
-                  <el-checkbox v-if="isText(fieldName)" class="common-table__mode" :model-value="Array.isArray(where[fieldName])"
-                    @change="switchText(fieldName, $event)">清单</el-checkbox>
+                  <el-button v-if="isText(fieldName)" class="common-table__mode" size="small" native-type="button"
+                    :type="Array.isArray(where[fieldName]) ? 'primary' : 'default'" :aria-pressed="Array.isArray(where[fieldName])"
+                    :aria-label="(fields[fieldName].chineseName || fieldName) + '清单模式'"
+                    @click="switchText(fieldName, !Array.isArray(where[fieldName]))">清单</el-button>
+                  <SelectionEditor v-if="isText(fieldName) && Array.isArray(where[fieldName])"
+                    v-model="where[fieldName]" :title="fields[fieldName].chineseName || fieldName" />
                   <el-checkbox
                     v-if="fields[fieldName].type === 'Number' && getEditComponent(fields[fieldName]) === 'ElInputNumber'"
                     class="common-table__mode" :model-value="Array.isArray(where[fieldName])"
@@ -253,7 +257,8 @@
 import RelatedOptions from "./RelatedOptions.vue";
 import { useRelatedOptions } from "@/service/relatedOptions";
 import { computed, reactive, ref, watch, onBeforeUnmount } from "vue";
-import { ElNotification } from "element-plus";
+import SelectionEditor from "@/components/SelectionEditor.vue";
+import { ElMessageBox, ElNotification } from "element-plus";
 
 import { getCurrentAuthContext } from "@/service/parse-client";
 import { Mixins } from "@/mixins";
@@ -338,10 +343,24 @@ const collapsed = ref(false);
 function isText(key) {
   return props.business && props.fields[key]?.type === "String" && props.fields[key].editComponent === "ElInput";
 }
-/** @param {string} key 文本字段名。 @param {boolean} enabled 切换到清单模式。 @returns {void} 仅改草稿，进入清单保留当前输入。 */
-function switchText(key, enabled) {
-  where.value[key] = enabled ? [where.value[key] || ""] : where.value[key]?.[0] || "";
-  delete exact.value[key];
+/** @param {string} key 文本字段名。 @param {boolean} enabled 切换到清单模式。 @returns {Promise<void>} 丢弃多项前先确认。取消、切换查询或输入已变均保留原稿。 */
+async function switchText(key, enabled) {
+  const original = where.value[key];
+  if (enabled) {
+    where.value[key] = [original || ""];
+    delete exact.value[key];
+    return;
+  }
+  const values = lines(original.join("\n"));
+  if (values.length > 1) {
+    try {
+      await ElMessageBox.confirm(`切回单值将只保留首个非空值，另 ${values.length - 1} 项将从草稿移除。`, "切换清单模式",
+        { confirmButtonText: "只保留首项", cancelButtonText: "保留清单" });
+    } catch { return; }
+  }
+  if (original !== where.value[key]) return;
+  where.value[key] = values[0] || "";
+  exact.value[key] = !!values.length;
 }
 /** @param {KeyboardEvent} event 输入框按键。 @returns {void} 输入法候选阶段不触发检索。 */
 function enter(event) {
