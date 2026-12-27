@@ -266,6 +266,17 @@ async function main() {
   console.log("PASS 表单复用白名单、同值合并、三方分歧识别和带版本的单请求修改");
   requests.length = 0;
   const lookup = loadSource("utils/lookup.js", {});
+  const quarter = lookup.periodDates("priorQuarter", new Date(2026, 0, 31));
+  assert.deepEqual(quarter.map(lookup.calendar), ["2025-10-01", "2025-12-31"]);
+  assert.deepEqual(lookup.periodDates("priorWeek", new Date(2026, 0, 4)).map(lookup.calendar), ["2025-12-22", "2025-12-28"]);
+  const span = lookup.monthWindow("2024-02");
+  assert.deepEqual(lookup.spanInfo(span), { days: 29, weekends: 8 });
+  assert.deepEqual(lookup.adjacentWindow(span, 1).map(lookup.calendar), ["2024-03-01", "2024-03-29"]);
+  assert.equal(lookup.adjacentWindow(span, 1)[1].getMilliseconds(), 999);
+  assert.deepEqual(lookup.adjacentWindow(lookup.adjacentWindow(span, 1), -1), span);
+  assert.throws(() => lookup.adjacentWindow([null, span[1]], 1));
+  assert.throws(() => lookup.adjacentWindow(lookup.monthWindow("9999-12"), 1));
+  console.log("PASS 自然季度跨年、自然周、闰月周末、等长往返与超界保护");
   const leap = lookup.periodDates("previous", new Date(2024, 2, 31));
   assert.deepEqual(leap.map(lookup.calendar), ["2024-02-01", "2024-02-29"]);
   assert.equal(leap[1].getMilliseconds(), 999);
