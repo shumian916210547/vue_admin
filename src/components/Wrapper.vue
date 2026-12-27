@@ -1,6 +1,7 @@
 <template>
   <CommonPage
     :key="targetClass"
+    personal-views
     :className="targetClass"
     :innerContainerTitle="false"
   >
