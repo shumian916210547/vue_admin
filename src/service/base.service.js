@@ -334,3 +334,13 @@ export const intakeRequest = (query, action, payload = {}) => {
   }
   return request({ method: "POST", url: "/intake", data });
 };
+
+/**
+ * @param {object} query 最近成功的业务查询，始终复用列表筛选，不接受页码或浏览器公司值。
+ * @param {object} input 用户选择的计算方式、列、分组和阈值。
+ * @returns {Promise<object>} 授权范围内的经营试算，只含汇总，失败原样抛出。
+ */
+export function readReport(query, input) {
+  const filters = buildListQuery(query).filters.filter((item) => item.field !== "company");
+  return request({ method: "post", url: "/data/analysis/report", data: { ...input, className: query.className, filters } });
+}
