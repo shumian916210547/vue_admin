@@ -75,3 +75,9 @@ export const getMemberSnapshot = userId =>
  */
 export const saveReviewedMember = (userId, payload) =>
   request({ method: "put", url: "/organization/members/" + encodeURIComponent(userId) + "/checked", data: payload });
+
+/**
+ * @returns {Promise<{organizations:object[]}>} 系统管理员读取本企业目录，不请求岗位。旧 API 额外返回的字段不使用，权限或网络错误抛出。
+ */
+export const getOrganizationDirectory = () =>
+  request({ method: "get", url: "/organization/overview", params: { layout: "directory" } });
