@@ -111,9 +111,11 @@
                     clearable
                     :placeholder="getFieldPlaceholder(fields[fieldName], fieldName)"
                   />
-                  <el-checkbox v-if="business && fields[fieldName].type === 'Date' && getEditComponent(fields[fieldName]) === 'ElDatePicker'"
-                    class="common-table__mode" :model-value="Array.isArray(where[fieldName])" @change="switchRange(fieldName, $event)"
-                  >按日</el-checkbox>
+                  <el-button v-if="business && fields[fieldName].type === 'Date' && getEditComponent(fields[fieldName]) === 'ElDatePicker'"
+                    class="common-table__mode" :aria-pressed="Array.isArray(where[fieldName])" size="small" native-type="button"
+                    :aria-label="(fields[fieldName].chineseName || fieldName) + '按日模式'"
+                    :type="Array.isArray(where[fieldName]) ? 'primary' : 'default'" @click="switchDay(fieldName)"
+                  >按日</el-button>
                   <el-button v-if="isText(fieldName)" class="common-table__mode" size="small" native-type="button"
                     :type="Array.isArray(where[fieldName]) ? 'primary' : 'default'" :aria-pressed="Array.isArray(where[fieldName])"
                     :aria-label="(fields[fieldName].chineseName || fieldName) + '清单模式'"
@@ -266,7 +268,7 @@ import { findAll } from "@/service/base.service";
 import { normalizeEditComponent } from "@/utils/element";
 import { getExportColumns } from "@/utils/exportColumns";
 
-import { lines } from "@/utils/lookup";
+import { lines, calendar, boundary } from "@/utils/lookup";
 import SearchTrail from "@/components/SearchTrail.vue";
 import CalendarFilter from "@/components/CalendarFilter.vue";
 import CommonExport from "./CommonExport.vue";
@@ -411,6 +413,24 @@ const sortColumns = computed(() => props.tableColumns.filter(({ key }) =>
  */
 function switchRange(field, enabled) {
   where.value[field] = enabled ? [null, null] : null;
+}
+
+/** @param {string} key 当前日期字段。 @returns {Promise<void>} 按日时沿用原时刻所在日，清空区间前显式提示。 */
+async function switchDay(key) {
+  const value = where.value[key];
+  if (!Array.isArray(value)) {
+    const day = calendar(value);
+    if (value && !day) return;
+    where.value[key] = day ? [boundary(day, 0), boundary(day, 1)] : [null, null];
+    return;
+  }
+  if (value.some(Boolean)) {
+    try {
+      await ElMessageBox.confirm("切回精确时刻将从草稿清除此日期范围，当前表格保持不变。", "切换日期模式",
+        { confirmButtonText: "清除日期范围", cancelButtonText: "保留日期范围" });
+    } catch { return; }
+  }
+  if (where.value[key] === value) where.value[key] = null;
 }
 
 /**

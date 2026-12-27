@@ -31,6 +31,19 @@ export function boundary(day, edge) {
 export function periodDates(period, now = new Date()) {
   const first = new Date(now);
   const last = new Date(now);
+  if (period === "priorWeek") {
+    last.setDate(last.getDate() - (last.getDay() || 7));
+    first.setTime(last.getTime());
+    first.setDate(first.getDate() - 6);
+  }
+  if (period === "quarter" || period === "priorQuarter") {
+    first.setMonth(Math.floor(first.getMonth() / 3) * 3, 1);
+    if (period === "priorQuarter") {
+      last.setTime(first.getTime());
+      last.setDate(0);
+      first.setMonth(first.getMonth() - 3);
+    }
+  }
   if (period === "week") first.setDate(first.getDate() - 6);
   if (period === "month") first.setDate(1);
   if (period === "previous") {
@@ -149,4 +162,50 @@ export function composeSelection(grid, prior, { column, trim, header, mode }) {
   if (values.length > 30) return { error: `组合后共 ${values.length} 项，最多 30 项，请缩小清单` };
   if (values.some((v) => v.length > 200 || /[\x00\r\n]/.test(v) || !v.isWellFormed())) return { error: "原清单尚有不合规的内容，请先整理" };
   return { values, duplicates, blanks, padded };
+}
+
+/**
+ * @param {string} month YYYY-MM 的本地月份。 @returns {Date[]} 完整自然月，含闰日和最后一毫秒。
+ * @throws {Error} 超出本地业务日历范围。计算不依赖每月固定天数。
+ */
+export function monthWindow(month) {
+  if (!/^[1-9]\d{3}-(?:0[1-9]|1[012])$/.test(month)) throw new Error("请填写四位年份的有效月份");
+  const first = boundary(month + "-01", 0);
+  const end = new Date(first);
+  end.setMonth(end.getMonth() + 1, 0);
+  return [first, boundary(calendar(end), 1)];
+}
+
+/**
+ * @param {Date[]|string[]} pair 本地日期范围。 @returns {object} 含首尾的日数及周末日数，按日期计算，不按毫秒推算本地时长。
+ */
+export function spanInfo(pair) {
+  const [from, to] = pair.map(calendar);
+  if (!from && !to) return {};
+  if (!from || !to) return { error: "请同时填写起止日" };
+  const start = Date.parse(from);
+  const days = 1 + (Date.parse(to) - start) / 86400000;
+  if (!Number.isSafeInteger(days) || days < 1) return { error: "起始日不能晚于截止日" };
+  const first = new Date(start).getUTCDay();
+  let weekends = Math.floor(days / 7) * 2;
+  for (let index = 0; index < days % 7; index++) {
+    if ([0, 6].includes((first + index) % 7)) weekends++;
+  }
+  return { days, weekends };
+}
+
+/**
+ * @param {Date[]|string[]} pair 选定的起止日期。 @param {number} direction 前一期 -1，后一期 1。
+ * @returns {Date[]} 等长不重叠的相邻日期范围，重建本地日期边界以跨越夏令时。
+ * @throws {Error} 缺少端点、顺序错误或超出日期范围，调用方保留原稿。
+ */
+export function adjacentWindow(pair, direction) {
+  const info = spanInfo(pair);
+  if (!info.days || ![-1, 1].includes(direction)) throw new Error("请先填写有效日期范围");
+  return pair.map((value, edge) => {
+    const day = new Date(value);
+    day.setDate(day.getDate() + direction * info.days);
+    if (day.getFullYear() < 1000 || day.getFullYear() > 9999) throw new Error("移动后超出日期范围");
+    return boundary(calendar(day), edge);
+  });
 }
