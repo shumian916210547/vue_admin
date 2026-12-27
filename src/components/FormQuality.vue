@@ -39,9 +39,11 @@ const emit = defineEmits(["jump","choose"]);
 const names = {
   required: "必填", unique: "可见范围查重", min: "至少", max: "至多", length: "最长字符数", oneOf: "取值",
   prefix: "开头为", step: "整数倍", weekday: "UTC 工作日（周一到周五）", exclusive: "与此列互斥",
+  whenTrue: "此列为是时必填", same: "应等于", either: "与此列至少填一项", pairUnique: "组合查重",
+  code: "编码格式", plainText: "排除控制和格式字符", monthEnd: "UTC 月末",
   requiredWith: "此列有值时必填", different: "不能等于", ceiling: "不超过",
 };
-const pairs = ["requiredWith", "exclusive", "different", "ceiling"];
+const pairs = ["requiredWith", "exclusive", "different", "ceiling", "same", "either", "whenTrue", "pairUnique"];
 const plan = ref(null), issues = ref(null), loading = ref(false), error = ref("");
 const incomplete = computed(() => plan.value?.keys.some(key => !props.allowed.includes(key)));
 let generation = 0;
