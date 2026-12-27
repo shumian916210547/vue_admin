@@ -33,6 +33,7 @@ const hasFilterValue = (value) =>
  * @param {string} className 必填，Parse 类名。
  * @param {Record<string, unknown>} [where] 可选，精确筛选；默认当前企业的兼容条件。
  * @param {Function} [checkpoint] 每页通过完整性检查后等待。返回 false 中止，不交付部分数据。
+ * @param {{signal?:AbortSignal,columns?:string[]}} [options] 导出读取取消信号和可安全投影的列。
  * @returns {Promise<Array<Record<string, unknown>>>} 完整记录数组。
  * @throws {Error} 任一分页请求失败或超过服务端可分页范围时抛出，避免把截断数据当作完整导出。
  */
@@ -40,6 +41,7 @@ export const findAll = async (
   className,
   where = { company: sessionStorage.getItem("companyId") },
   checkpoint,
+  options = {},
 ) => {
   const table = new Parse.Query(className == "_User" ? Parse.User : className);
   Object.keys(where).forEach((key) => {
@@ -54,24 +56,29 @@ export const findAll = async (
   });
   table.limit(500);
   table.descending("createdAt,objectId");
-  table.includeAll();
-  return collectPages(table, checkpoint);
+  if (!options.columns) table.includeAll();
+  return collectPages(table, checkpoint, options);
 };
 
 /**
  * 对全量和已筛选的导出复用相同的分页完整性检查，拒绝无 ID、重复行或总数变化。
  * @param {Parse.Query} table 已构造筛选与稳定排序的查询，服务端负责重新授权每一页。
  * @param {Function} [checkpoint] 接收已完成和总行数，在读取下一页前等待继续或停止。
+ * @param {{signal?:AbortSignal,columns?:string[]}} [options] 组件提供的读取限定。
  * @returns {Promise<object[]>} 连续读取 500 行一页，失败抛错且不返回部分结果。
  */
-const collectPages = async (table, checkpoint) => {
+const collectPages = async (table, checkpoint, options = {}) => {
+  if (options.columns) {
+    if (!options.columns.length || options.columns.length > 50) throw new Error("请核对交接列范围");
+    table.select(...options.columns);
+  }
   const records = [];
   const seen = new Set();
   let offset = 0;
   let expectedCount;
   while (true) {
     table.skip(offset);
-    const result = await table.findWithCount();
+    const result = await table.findWithCount(options.signal);
     if (!Number.isInteger(result.count) || result.count < 0) {
       throw new Error("服务器返回的记录总数无效，请刷新后重试。");
     }
@@ -101,9 +108,10 @@ const collectPages = async (table, checkpoint) => {
  * 把已提交的页面条件转换为列表和跨页导出共用的查询，保持布尔值和零值。
  * @param {{className:string,where?:object,filterFilds?:object,exact?:object,sort?:object}} query 必填，包含字段类型、精确匹配开关与排序。
  * @param {object} [where] 额外筛选条件，不作为授权依据。
+ * @param {boolean} [expand] 仅纯标量交接可以省略关联展开。
  * @returns {Parse.Query} 未发送的查询，日期或数字无效时抛错。
  */
-const buildListQuery = (query, where = {}) => {
+const buildListQuery = (query, where = {}, expand = true) => {
   const { className } = query;
   const filters = Object.assign({}, where, query.where);
   const table = new Parse.Query(className == "_User" ? Parse.User : className);
@@ -154,7 +162,7 @@ const buildListQuery = (query, where = {}) => {
   });
   if (query.sort) table.orderBy(query.sort);
   else table.descending("createdAt,objectId");
-  table.includeAll();
+  if (expand) table.includeAll();
   return table;
 };
 
@@ -162,11 +170,12 @@ const buildListQuery = (query, where = {}) => {
  * 导出最近一次成功查询的全部匹配行，重新向 BFF 申请授权，禁止丢失条件后回退至全量。
  * @param {object} query 必填，已提交的列表快照，不读取编辑中表单。
  * @param {Function} [checkpoint] 可选的导出进度与取消回调，返回 false 则中止整批。
+ * @param {{signal?:AbortSignal,columns?:string[]}} [options] 可选导出限定。
  * @returns {Promise<object[]>} 稳定排序的匹配记录，服务端或分页异常时抛错。
  */
-export const findMatching = async (query, checkpoint) => {
+export const findMatching = async (query, checkpoint, options = {}) => {
   if (!query?.className) throw new Error("请先完成列表查询。");
-  return collectPages(buildListQuery(query).limit(500), checkpoint);
+  return collectPages(buildListQuery(query, {}, !options.columns).limit(500), checkpoint, options);
 };
 
 /**

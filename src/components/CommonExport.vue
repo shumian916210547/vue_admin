@@ -31,10 +31,19 @@
     </div>
     <section v-if="business || pages > 1" class="dispatch">
       <div class="dispatch__row">
-        <el-input v-if="business" v-model="term" :disabled="exporting" clearable maxlength="120" placeholder="在勾选的列中查找记录" />
+        <select v-if="business" v-model="matchKey" aria-label="交接查找列" :disabled="exporting">
+          <option value="">所有勾选列</option>
+          <option v-for="col in selectedColumns" :key="col.key" :value="col.key">{{ col.title }} · {{ col.key }}</option>
+        </select>
+        <select v-if="business" v-model="matchType" aria-label="交接匹配方式" :disabled="exporting">
+          <option value="includes">包含</option><option value="equal">整格匹配</option>
+          <option v-if="matchKey" value="empty">缺值</option><option v-if="matchKey" value="filled">有值</option>
+        </select>
+        <el-input v-if="business && !presence" v-model="term" :disabled="exporting" clearable maxlength="120" placeholder="在勾选的列中查找记录" />
         <span role="status">匹配 {{ filtered.length }} 条</span>
         <el-button size="small" :disabled="!filtered.length || exporting" @click="pickMatches">选择全部匹配</el-button>
-        <el-button size="small" :disabled="!chosen.size || exporting" @click="chosen = new Set()">清空行选择</el-button>
+        <el-button size="small" :disabled="!chosen.size || exporting" @click="replaceRows(new Set())">清空行选择</el-button>
+        <el-button v-if="business && previous" size="small" :disabled="exporting" @click="undoRows">撤销上次选行</el-button>
         <label><input v-model="only" type="checkbox" :disabled="exporting" />仅看已选</label>
       </div>
       <details v-if="business">
@@ -171,7 +180,10 @@ const selectedColumnKeys = ref([]);
 let loadVersion = 0;
 const pause = ref(false), waiting = ref(false), progress = ref("等待首批"), stopped = ref(false);
 const start = ref(""), end = ref(""), jump = ref("");
-let resume = null;
+let resume = null, reader;
+const previous = ref(null);
+const matchKey = ref(""), matchType = ref("includes");
+const presence = computed(() => ["empty","filled"].includes(matchType.value));
 /** @returns {void} 释放等待中的旧任务，调用者先变更版本防止旧任务继续。 */
 function release() {
   pause.value = waiting.value = false;
@@ -186,6 +198,7 @@ function togglePause() {
 /** @returns {void} 中止下一页，清空当前预览和选择，允许从第一页重查。 */
 function stop() {
   ++loadVersion;
+  reader?.abort();
   release();
   loading.value = false;
   stopped.value = loadFailed.value = true;
@@ -225,9 +238,19 @@ const feedback = ref("");
 const options = computed(() => ({ keys: keys.value, aliases: aliases.value, masked: masked.value }));
 const filtered = computed(() => {
   const word = term.value.trim().toLowerCase();
-  if (!word) return dataList.value;
-  return dataList.value.filter((row) => selectedColumns.value.some((col) =>
-    String(data_dict(col, row, props.fields)).toLowerCase().includes(word)));
+  if (!word && !presence.value) return dataList.value;
+  const candidates = selectedColumns.value.filter(col => !matchKey.value || col.key === matchKey.value);
+  const masks = new Set(masked.value);
+  return dataList.value.filter(row => candidates.some(col => {
+    if (presence.value) {
+      const value = row[col.key];
+      const absent = value == null || (typeof value === "string" && !value.trim()) || (Array.isArray(value) && !value.length);
+      return matchType.value === "empty" ? absent : !absent;
+    }
+    const field = data_dict(col,row,props.fields);
+    const text = String(masks.has(col.key) ? conceal(field) : field).toLowerCase();
+    return matchType.value === "equal" ? text === word : text.includes(word);
+  }));
 });
 const selectedRows = computed(() => dataList.value.filter((row) => chosen.value.has(row.objectId)));
 const pool = computed(() => only.value ? selectedRows.value : filtered.value);
@@ -239,6 +262,7 @@ watch(pages, (limit) => { part.value = Math.min(limit, part.value); });
 
 /** @returns {void} 重置当前段、选择和错误，不保留当前范围之外的标识。 */
 function clearRows() {
+  previous.value = null;
   start.value = end.value = jump.value = "";
   chosen.value = new Set();
   part.value = 1;
@@ -246,9 +270,20 @@ function clearRows() {
   feedback.value = "";
 }
 /** @returns {void} 业务表的搜索或列变更不可沿用旧选择，平台表没有搜索时保留选择。 */
-watch([term, selectedColumnKeys], () => {
+watch([term, selectedColumnKeys, matchKey, matchType], () => {
+  if (matchKey.value && !selectedColumnKeys.value.includes(matchKey.value)) matchKey.value = "";
+  if (!matchKey.value && presence.value) matchType.value = "includes";
   if (props.business || term.value) clearRows();
 }, { deep: true });
+/** 遮盖改变检索范围时移除不再匹配的行，不得通过撤销恢复不可见选择。 */
+watch(masked, () => {
+  previous.value = null;
+  if (term.value && !presence.value) {
+    chosen.value = new Set(filtered.value.map(row => row.objectId).filter(id => chosen.value.has(id)));
+    if (!chosen.value.size) only.value = false;
+    part.value = 1;
+  }
+}, { deep:true });
 /** @returns {void} 查看选择时回第一段。 */
 watch(only, () => { part.value = 1; });
 
@@ -260,10 +295,26 @@ function toggle(rows, include) {
     else next.delete(row.objectId);
   }
   feedback.value = "";
+  replaceRows(next);
+}
+/** @param {Set<string>} next 仅本次匹配的记录标识。 @returns {void} 一次记录上次选择，切换范围或条件即清除。 */
+function replaceRows(next) {
+  if (exporting.value || (next.size === chosen.value.size && [...next].every(id => chosen.value.has(id)))) return;
+  if (props.business) previous.value = chosen.value;
   chosen.value = next;
+  if (!next.size) only.value = false;
+  feedback.value = "";
+}
+/** @returns {void} 撤销最近一次选行，仅限相同预览，确认下载仍需逐段授权。 */
+function undoRows() {
+  if (exporting.value || !previous.value) return;
+  chosen.value = previous.value;
+  previous.value = null;
+  if (!chosen.value.size) only.value = false;
+  feedback.value = "";
 }
 /** @returns {void} 跨所有预览段选择当前完整匹配集。 */
-function pickMatches() { chosen.value = new Set(filtered.value.map((row) => row.objectId)); }
+function pickMatches() { replaceRows(new Set(filtered.value.map((row) => row.objectId))); }
 
 const tableHeight = Math.max(240, Math.min(window.innerHeight * 0.65, 680));
 const exportColumns = computed(() => getExportColumns(props.tableColumns, props.fields).filter(({ key }) =>
@@ -338,6 +389,10 @@ const handleCancel = () => {
 const loadData = async (className) => {
   if (!className) return;
   const version = ++loadVersion;
+  reader?.abort();
+  reader = new AbortController();
+  matchKey.value = "";
+  matchType.value = "includes";
   release();
   stopped.value = false;
   progress.value = "等待首批";
@@ -357,9 +412,16 @@ const loadData = async (className) => {
   loadFailed.value = false;
   loading.value = true;
   try {
+    // 只在全部可选列均为基础标量且不超出旧版投影上限时使用；切换列仍有完整预览。
+    const request = { signal:reader.signal };
+    const columns = exportColumns.value;
+    if (props.business && columns.length && columns.length <= 49 &&
+        columns.every(c => ["String","Date","Boolean","Number"].includes(props.fields[c.key]?.type))) {
+      request.columns = [...new Set([...columns.map(c => c.key),"updatedAt"])];
+    }
     const result = exportScope.value === "matching"
-      ? await findMatching(props.appliedQuery, checkpoint)
-      : await loadExportRows(exportScope.value, props.pageRows, () => findAll(className, undefined, checkpoint));
+      ? await findMatching(props.appliedQuery, checkpoint, request)
+      : await loadExportRows(exportScope.value, props.pageRows, () => findAll(className, undefined, checkpoint, request));
     if (version !== loadVersion) return;
     dataList.value = Array.isArray(result) ? [...result] : [];
   } catch (error) {
@@ -456,6 +518,7 @@ watch(
 watch(visible, (nextVisible) => {
   if (!nextVisible) {
     loadVersion += 1;
+    reader?.abort();
     release();
     loading.value = false;
     loadFailed.value = false;
@@ -469,10 +532,11 @@ watch(visible, (nextVisible) => {
  * 页面卸载时，使仍在执行的查询不再更新已销毁的弹窗。
  * @returns {void} 递增请求版本号。
  */
-onBeforeUnmount(() => { loadVersion += 1; release(); });
+onBeforeUnmount(() => { loadVersion += 1; reader?.abort(); release(); });
 </script>
 
 <style lang="scss" scoped>
+.dispatch__row select { max-width: 100%; padding: 5px; border: 1px solid var(--app-border); background: var(--app-surface); color: var(--app-ink); }
 .export-progress { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .dispatch__row input[type="number"] { background: var(--app-surface); color: var(--app-ink); width: 74px; border: 1px solid var(--app-border); border-radius: var(--app-radius-sm); padding: 4px; }
 .dispatch__row button:not(.el-button) { font: inherit; padding: 4px; background: var(--app-surface); color: var(--app-ink); border: 1px solid var(--app-border); }
