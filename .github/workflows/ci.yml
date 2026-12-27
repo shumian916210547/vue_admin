@@ -16,7 +16,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v6
         with:
-          node-version: 20
+          node-version: "24.24.0"
           cache: npm
       - run: npm ci
       - run: npm run security:check
