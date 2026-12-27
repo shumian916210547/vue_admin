@@ -63,7 +63,8 @@
             </div>
             <span v-else>没有可计算的样本</span>
           </article>
-          <p>查找与排序仅影响本页显示。下载包含全部分组。</p>
+          <el-button size="small" :disabled="loading || !groups.length" @click="calculate(true, true)">复验并仅下载匹配组（{{ groups.length }}）</el-button>
+          <p>下载汇总包含合计及全部组。仅下载匹配组时按当前查找与排序交付，不带全局合计或查找词。</p>
         </template>
       </template>
     </section>
@@ -89,6 +90,9 @@ const models = {
   value: { name: "数量与单价", first: "数量", second: "单价", labels: ["数量合计", "金额合计"], note: "将每行数量乘以该行单价后加总，负数按原符号参与。" },
   weighted: { name: "加权均值", first: "观测值", second: "权重", labels: ["权重总和", "加权均值"], note: "观测值乘权重后求和，除以权重总和。非正权重不适用。" },
   ratio: { name: "整体达成率", first: "完成量", second: "目标量", labels: ["完成量", "目标量", "达成率（%）"], note: "完成合计除以目标合计再乘 100，非正目标不适用。" },
+  gross: { name: "毛利与亏损行", first: "销售额", second: "销售成本", labels: ["销售合计","成本合计","毛利","整体毛利率（%）","亏损行"], note:"金额须同币种同口径。整体毛利率以销售合计为分母。负值不适用，零销售仍计成本，总销售为零时无毛利率。" },
+  fill: { name:"订单满足率", first:"实交量", second:"需求量", labels:["满足行数","需求合计","有效交付","数量满足率（%）"], note:"按行封顶，多交不能抵消其他行欠交。实交负数、非正需求不适用。每行代表一项独立需求。" },
+  accuracy: { name:"预测误差", first:"实际量", second:"预测量", labels:["预测减实际","绝对误差合计","平均绝对误差","WAPE（%）"], note:"按行取绝对误差。WAPE 为绝对误差合计除以实际合计再乘 100，负值不适用，实际合计为零时无百分比。" },
   aging: { name: "到期账龄", date: true, day: "核算日", first: "到期日", second: "未结金额", labels: ["未逾期", "逾期 1–30 天", "逾期 31–60 天", "逾期 61 天起"], note: "核算日到期算未逾期。请选用同一时点的未结余额，负金额不适用。" },
   forecast: { name: "到期资金计划", date: true, day: "起算日", first: "到期日", second: "计划金额", labels: ["此前已到期", "首 7 天", "第 8–30 天", "第 31 天起"], note: "从起算日当天开始分段累加，负金额不适用。不会生成付款。" },
   change: { name: "等长期间对比", date: true, day: "本期末日", span: true, first: "业务日", second: "发生量", labels: ["本期", "上期", "增减量", "增幅（%）"], note: "含末日，紧邻两期，区间外不适用。某期无样本不算差额，上期非正不算增幅。" },
@@ -121,6 +125,8 @@ const keyword = ref("");
 const order = ref(-1);
 const loading = ref(false);
 let generation = 0;
+let reader;
+let selecting = false;
 const command = computed(() => ({
   ...(model.value.day ? { day: day.value } : {}), ...(model.value.span ? { span: span.value } : {}),
   mode: mode.value, key: first.value, group: group.value || null,
@@ -142,11 +148,20 @@ const groups = computed(() => (report.value?.groups || [])
 /** @returns {void} 关闭、修改输入和切换查询都取消旧响应，避免复用过期试算。 */
 function reset() {
   generation++;
+  reader?.abort();
+  selecting = false;
   loading.value = false;
   report.value = null;
   keyword.value = error.value = "";
   order.value = -1;
 }
+watch([keyword, order], () => {
+  if (!selecting || !loading.value) return;
+  generation++;
+  reader?.abort();
+  selecting = loading.value = false;
+  error.value = "匹配范围已调整，请重新确认后下载";
+}, { flush:"sync" });
 watch([command, () => props.query, eligible], reset, { flush: "sync" });
 /** @returns {void} 仅在原列不适用于新模型时重选，保留可复用的输入。 */
 function ensureColumns() {
@@ -170,15 +185,15 @@ function open() {
   ensureColumns();
   opened.value = true;
 }
-/** @param {object} data 最新复验通过的结果。 @returns {void} 输出完整汇总和计算依据，不包含原始行和筛选词。 */
-function download(data) {
+/** @param {object} data 最新复验通过的结果。 @param {object[]} [matched] 需要单独交接的分组。 @returns {void} 只交付确认范围及依据，不包含原始行和筛选词。 */
+function download(data, matched) {
   const details = mode.value === "supply" ? `${first.value} < ${floor.value}，补足到 ${target.value}，每包 ${pack.value}` : [first.value, second.value, model.value.day && day.value + " UTC", model.value.span && span.value + " 天"].filter(Boolean).join(" / ");
   const headings = ["核对时间", "计算方式", "列与参数", "分组列", "分组", "总行数", "样本数", "缺值", "不适用", ...model.value.labels];
-  const values = [data.total, ...data.groups].map((item, index) => [
-    data.checkedAt, model.value.name, details, group.value, index ? labelOf(item.label) : "合计",
+  const values = (matched || [data.total, ...data.groups]).map((item, index) => [
+    data.checkedAt, model.value.name, details, group.value, matched || index ? labelOf(item.label) : "合计",
     item.count, item.samples, item.missing, item.invalid, ...(item.outputs || model.value.labels.map(() => "")),
   ]);
-  new CsvSheet(headings, values).download(props.query.className + "-report.csv");
+  new CsvSheet(headings, values).download(props.query.className + (matched ? "-groups.csv" : "-report.csv"));
 }
 /** @param {object} a 旧汇总。 @param {object} b 新汇总。 @returns {boolean} 不将组出现顺序变化误报为数值变动。 */
 function sameSummary(a, b) {
@@ -186,20 +201,23 @@ function sameSummary(a, b) {
   const prior = new Map(a.groups.map((item) => [item.label, JSON.stringify(item)]));
   return b.groups.every((item) => prior.get(item.label) === JSON.stringify(item));
 }
-/** @param {boolean} save 是否在总计及所有分组复验一致后下载。 @returns {Promise<void>} 错误时清除上次结果，迟到响应丢弃。 */
-async function calculate(save) {
+/** @param {boolean} save 是否在总计及所有分组复验一致后下载。 @param {boolean} [partial] 只交接匹配组。 @returns {Promise<void>} 错误时清除上次结果，迟到响应丢弃。 */
+async function calculate(save, partial = false) {
   if (loading.value || props.busy || (save && !report.value)) return;
   const version = ++generation;
   error.value = "";
   loading.value = true;
   try {
-    const fresh = await readReport(props.query, command.value);
+    selecting = partial;
+    const matched = partial ? [...groups.value] : undefined;
+    reader = new AbortController();
+    const fresh = await readReport(props.query, command.value, reader.signal);
     if (version !== generation || !opened.value) return;
     if (!fresh?.total || !Array.isArray(fresh.groups)) throw new Error("请检查配套 API 版本");
     const prior = report.value;
     report.value = fresh;
     if (save) {
-      if (sameSummary(prior, fresh)) download(fresh);
+      if (sameSummary(prior, fresh)) download(fresh, matched);
       else error.value = "数据已变动，请核对新汇总后再下载";
     }
   } catch (err) {
@@ -207,7 +225,7 @@ async function calculate(save) {
     report.value = null;
     error.value = err.status === 403 ? "当前没有查询权限" : err.status === 404 ? "请核对业务配置及配套 API 版本" : err.message;
   } finally {
-    if (version === generation) loading.value = false;
+    if (version === generation) { loading.value = false; selecting = false; }
   }
 }
 </script>
