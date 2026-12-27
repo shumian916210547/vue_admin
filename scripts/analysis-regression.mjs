@@ -91,3 +91,15 @@ assert.equal(partial.items[2].cells[1],"台账缺少数值");
 for (const value of [0,-1,0.1,1e-12,Number.MIN_VALUE,Number.MAX_VALUE]) assert.equal(Number(decimal(quantity(value))),value);
 for (const value of ["0x01","1e3","NaN","Infinity"," ",null,"1".repeat(641)]) assert.equal(quantity(value),null);
 console.log("PASS 0.8 减 0.7 等于 0.1 容差，相邻大整数差 1，分批盘点精确合计、缺量剔除、净差和原行号");
+
+import { coverage } from "../src/utils/coverage.mjs";
+const runway = {
+  basis:"2026-12-31", scenario:"order", plan:"X\t0.1\t0.2\t1\t2\nY\t0\t0\t0\t1\nZ\t3\t0\t2\t3\nW\t1\t0\t0\t0",
+  rows:[["X",0.5],["Y",0],["Z",8],["Z",4],["W",null],["余",0]], columns:workbook.columns, dimension:0, measure:1,
+};
+const forecast = coverage(runway);
+assert.deepEqual(forecast.items[0].cells, ["X","可按期安排","3","2027-01-03","2","2027-01-01"]);
+assert.deepEqual(forecast.items.slice(1).map(r => r.cells[1]), ["无日耗","台账标识重复","库存缺失","未提供假设"]);
+assert.deepEqual(coverage({...runway,scenario:"delay",delay:3}).items[0].cells,["X","延期增加缺口","2027-01-05","0","0.2","0.2","0.8"]);
+for (const bad of [{basis:"2026-02-29"},{scenario:"delay",delay:0},{plan:"X\t-1\t0\t1\t0"},{plan:"X\t0\t0\t0\t366"},{plan:runway.plan+"\n"+runway.plan}]) assert(coverage({...runway,...bad}).hint);
+console.log("PASS 库存保障小数与跨年下单日、零日耗、空值、重复键、缺少假设及非法日期和提前期");

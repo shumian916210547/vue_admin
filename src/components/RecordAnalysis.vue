@@ -62,12 +62,12 @@
             </div>
             <p>{{ guide[state.check] }}</p>
           </template>
-          <label v-if="['group', 'pivot', 'time', 'checklist'].includes(state.mode)">{{ state.mode === "time" ? "日期字段" : state.mode === "checklist" ? "标识字段" : "分组字段" }}
+          <label v-if="['group', 'pivot', 'time', 'checklist', 'coverage'].includes(state.mode)">{{ state.mode === "time" ? "日期字段" : ["checklist","coverage"].includes(state.mode) ? "标识字段" : "分组字段" }}
             <select v-model="state.dimension">
               <option v-for="field in dimensions" :key="field.key" :value="field.index">{{ field.title }}</option>
             </select>
           </label>
-          <label v-if="['group', 'range', 'time', 'checklist'].includes(state.mode) && measures.length">数值字段
+          <label v-if="['group', 'range', 'time', 'checklist', 'coverage'].includes(state.mode) && measures.length">数值字段
             <select v-model="state.measure">
               <option v-for="field in measures" :key="field.key" :value="field.index">{{ field.title }}</option>
             </select>
@@ -96,6 +96,17 @@
             </el-checkbox-group>
             <el-pagination v-if="choices.length > 8" v-model:current-page="pickPage" small :page-size="8" :pager-count="5" layout="prev, pager, next" :total="choices.length" />
             <p v-if="!choices.length">没有匹配的记录，请调整关键词。</p>
+          </template>
+          <template v-if="state.mode === 'coverage'">
+            <label>测算情景<select v-model="state.scenario" aria-label="测算情景">
+              <option v-for="(label,code) in scenarios" :key="code" :value="code">{{ label }}</option>
+            </select></label>
+            <label>起算日<input type="date" v-model="state.basis" aria-label="库存起算日" /></label>
+            <label v-if="state.scenario === 'delay'">延期天数<input type="number" min="1" max="365" v-model.number="state.delay" /></label>
+            <p>{{ instructions[state.scenario] }}</p>
+            <span>从表格粘贴五列，按标识、日耗、预留、在途、提前期天数排列，以制表符分隔。例如「垫片　2　1　10　3」。只需各列数值，不含单位。</span>
+            <el-input v-model="state.plan" aria-label="库存假设" type="textarea" :rows="3" placeholder="每个文本标识一行，假设栏无数据请明确填 0" />
+            <el-button size="small" @click="state.plan = ''">清空假设</el-button>
           </template>
           <template v-if="state.mode === 'checklist'">
             <el-input v-model="state.tolerance" aria-label="允许差额" placeholder="允许差额" maxlength="20">
@@ -131,7 +142,7 @@
           <el-pagination v-if="result.items.length > 10" v-model:current-page="page" small layout="prev, pager, next"
             :pager-count="5" :page-size="10" :total="result.items.length" />
         </template>
-        <p>读取于 {{ new Date(snapshot.checkedAt).toLocaleString() }}。<template v-if="state.mode === 'checklist'">按台账返回的数值与粘贴的十进制原文比较，无法恢复入库前精度。</template><template v-else>数值采用浮点运算，汇总一般显示至多六位小数，微小数与分位等近似值保留有效数字。</template>行号仅用于当前快照。</p>
+        <p>读取于 {{ new Date(snapshot.checkedAt).toLocaleString() }}。<template v-if="['checklist','coverage'].includes(state.mode)">按台账返回的数值与粘贴的十进制原文比较，无法恢复入库前精度。</template><template v-else>数值采用浮点运算，汇总一般显示至多六位小数，微小数与分位等近似值保留有效数字。</template>行号仅用于当前快照。</p>
         <el-dialog v-model="details" title="来源明细" width="min(820px, 94vw)" append-to-body destroy-on-close>
           <div class="check__scroll" role="region" tabindex="0" aria-label="来源明细表">
             <table><thead><tr><th>行号</th><th v-for="field in columns" :key="field.key">{{ field.title }}</th></tr></thead>
@@ -151,6 +162,7 @@
 import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from "vue";
 import { readAnalysis } from "@/service/base.service";
 import { checks, guide, diagnose } from "@/utils/diagnose.mjs";
+import { coverage, instructions, scenarios } from "@/utils/coverage.mjs";
 import { reconcile } from "@/utils/reconcile.mjs";
 import { display, evaluate } from "@/utils/analysis.mjs";
 import { getExportColumns } from "@/utils/exportColumns";
@@ -158,11 +170,12 @@ import { CsvSheet } from "@/utils/csv";
 
 const props = defineProps({ fields: Object, columns: Array, query: Object, busy: Boolean });
 const modes = {
-  checklist: "清单对账", summary: "数值概览", group: "分组汇总", time: "日期趋势", pivot: "交叉表",
+  coverage:"库存保障", checklist: "清单对账", summary: "数值概览", group: "分组汇总", time: "日期趋势", pivot: "交叉表",
   diagnose: "专项诊断", missing: "缺失检查", duplicate: "组合判重", range: "阈值检查", compare: "记录对比",
 };
 const descriptions = {
   diagnose: "使用同一批已读取的记录，只生成待核实的线索。",
+  coverage:"按可见库存与本地规划假设逐项测算。单位须一致，固定日耗，UTC 自然日，不考虑节假日、分次到货或损耗。不写回、不下单，假设不上传。",
   checklist: "从电子表格粘贴两列，按文本唯一标识核对实测数与当前台账。仅在浏览器内计算，不上传、不写回。最多 500 行。",
   summary: "空值不参与合计和平均。可从每个指标查看参与计算的记录。",
   group: "按分组行数从多到少排列。占比以本次查询的全部行数为分母。",
@@ -188,7 +201,7 @@ const pickPage = ref(1);
 watch(needle, () => { pickPage.value = 1; });
 const detailRows = shallowRef([]);
 const find = ref(""), choosing = ref(false), chosenFields = ref([]), projection = ref(null);
-const state = reactive({ check: "link", required: [], mode: "summary", dimension: 0, second: 1, measure: -1, keys: [], period: "day", low: "", high: "", chosen: [], pasted: "", combine: false, varianceOrder: false, differences: true, tolerance: "0", changed: true });
+const state = reactive({ scenario:"reserved", basis:"", delay:1, plan:"", check: "link", required: [], mode: "summary", dimension: 0, second: 1, measure: -1, keys: [], period: "day", low: "", high: "", chosen: [], pasted: "", combine: false, varianceOrder: false, differences: true, tolerance: "0", changed: true });
 watch(() => [state.dimension,state.measure], () => { state.combine = false; });
 const rows = computed(() => snapshot.value?.rows || []);
 const columns = computed(() => snapshot.value?.columns || []);
@@ -196,7 +209,7 @@ const measures = computed(() => columns.value.filter((item) => item.type === "Nu
 const dimensions = computed(() => {
   if (state.mode === "diagnose" && ["variants","invisible"].includes(state.check)) return columns.value.filter((item) => item.type === "String");
   if (state.mode === "time" || (state.mode === "diagnose" && state.check === "age")) return columns.value.filter((item) => item.type === "Date");
-  if (state.mode === "checklist") return columns.value.filter((item) => item.type === "String");
+  if (["checklist","coverage"].includes(state.mode)) return columns.value.filter((item) => item.type === "String");
   return columns.value;
 });
 const choices = computed(() => {
@@ -217,6 +230,7 @@ const raw = computed(() => {
   if (!snapshot.value || !rows.value.length) return { items: [], headers: [] };
   const data = { ...state, columns: columns.value, rows: rows.value };
   if (state.mode === "diagnose") return diagnose({ ...data, checkedAt: snapshot.value.checkedAt, keys: state.required });
+  if (state.mode === "coverage") return coverage(data);
   return state.mode === "checklist" ? reconcile(data) : evaluate(data);
 });
 const result = computed(() => {
@@ -264,7 +278,7 @@ function clear() {
   snapshot.value = null;
   details.value = false;
   detailRows.value = [];
-  Object.assign(state, { check: "link", required: [], keys: [], low: "", high: "", chosen: [], pasted: "", combine: false, varianceOrder: false, differences: true, tolerance: "0", changed: true, period: "day" });
+  Object.assign(state, { scenario:"reserved", basis:"", delay:1, plan:"", check: "link", required: [], keys: [], low: "", high: "", chosen: [], pasted: "", combine: false, varianceOrder: false, differences: true, tolerance: "0", changed: true, period: "day" });
 }
 /** @returns {Promise<void>} 按提交条件重新鉴权读取，出错不回退旧数据或本页。 */
 async function refresh() {
@@ -286,6 +300,7 @@ async function refresh() {
     if (!Array.isArray(data?.rows) || data.columns?.length !== requested.length ||
       data.columns.some((field, index) => field.key !== requested[index].key || field.type !== props.fields[field.key].type)) throw new Error();
     snapshot.value = { ...data, columns: data.columns.map((field, index) => ({ ...field, index, title: requested[index].title })) };
+    state.basis = data.checkedAt.slice(0,10);
     state.measure = measures.value[0]?.index ?? -1;
     select(measures.value.length ? "summary" : "group");
   } catch (err) {
@@ -352,7 +367,9 @@ async function verify(exporting) {
 }
 /** @returns {void} 仅下载当前方法的结果，不后台附加原始行。 */
 function download() {
-  const context = state.mode === "diagnose" ? checks[state.check] : state.mode === "checklist" ? (state.combine ? "分批合计 · " : "唯一标识 · ") + "容差 " + state.tolerance : state.mode === "range" ? "下限 " + state.low + " 上限 " + state.high :
+  const context = state.mode === "coverage" ? scenarios[state.scenario] + " · " + state.basis + " UTC · 库存列 " +
+    columns.value[state.measure].title + (state.scenario === "delay" ? " · 延期 " + state.delay + " 天" : "") :
+    state.mode === "diagnose" ? checks[state.check] : state.mode === "checklist" ? (state.combine ? "分批合计 · " : "唯一标识 · ") + "容差 " + state.tolerance : state.mode === "range" ? "下限 " + state.low + " 上限 " + state.high :
     state.mode === "time" ? (state.period === "month" ? "按月" : "按日") : modes[state.mode];
   new CsvSheet(["读取时间", "核对条件", ...result.value.headers], result.value.items.map((row) =>
     [snapshot.value.checkedAt, context + (find.value.trim() ? " · 已筛选" : ""), ...row.cells])).download(modes[state.mode] + ".csv");
@@ -371,6 +388,8 @@ function download() {
 .check__pick :deep(.el-checkbox) { margin: 0; min-height: 32px; height: auto; white-space: normal; overflow-wrap: anywhere; }
 .check__bar :deep(.el-input-group) { width: 180px; }
 .check__bar label { display: inline-flex; gap: 8px; align-items: center; max-width: 100%; }
+.check__bar input[type="number"] { width: 6em; }
+.check__bar > label > input:not([type="checkbox"]) { max-width: 100%; padding: 4px; color: inherit; background: var(--app-surface); border: 1px solid var(--app-border-soft); }
 .check__bar select { max-width: 180px; height: 32px; background: var(--app-surface); color: var(--app-ink); border: 1px solid var(--app-border-soft); border-radius: 6px; }
 .check__scroll { overflow: auto; max-height: 48vh; border-radius: var(--app-radius); border: 1px solid var(--app-border-soft); }
 .check__scroll table { border-spacing: 0; width: 100%; color: var(--app-ink); text-align: left; font-variant-numeric: tabular-nums; }
