@@ -173,24 +173,29 @@ export const findMatching = async (query, checkpoint) => {
  * 使用统一分页状态查询列表；空数组不筛选，日期区间转为包含上下界的 Date 条件。
  * @param {{className: string, pageSize?: number, pageNum?: number, where?: object, filterFilds?: object, exact?: object, sort?: object}} query 必填，分页及 Schema 筛选状态。
  * @param {Record<string, unknown>} [where={}] 可选，附加筛选条件。
+ * @param {AbortSignal} [signal] 仅用于可替代的列表读取。
  * @returns {Promise<FindList>} 当前页与总数；保持 BFF 排序。
  * @throws {Error} 网络、权限或无效日期错误向页面抛出，由页面统一反馈并保留旧数据。
  */
-export const findList = async (query, where = {}) => {
+export const findList = async (query, where = {}, signal) => {
   const { className, pageSize, pageNum } = query;
   if (!className) return new FindList();
   const table = buildListQuery(query, where);
   table.limit(pageSize || 200);
   table.skip((pageSize || 200) * (pageNum ? pageNum - 1 : 0));
-  const { data, count } = await table.findWithCount();
+  const { data, count } = await table.findWithCount(signal);
   return new FindList(data.map((item) => item.toJSON()), count);
 };
 
-/* 查询字段 */
-export const findSchema = async (query) => {
+/**
+ * @param {{className:string}} query 当前表。 @param {boolean} strict 业务页由调用方展示可重试错误。
+ * @returns {Promise<object|undefined>} 仅取布局需要的字段，旧配置页保留原错误通知。
+ */
+export const findSchema = async (query, strict = false) => {
   const table = new Parse.Query("Schema");
   table.equalTo("name", query.className);
-  table.includeAll();
+  table.select("fields","nickName");
+  if (strict) return table.first();
   return await table.first().catch((err) => {
     handleParseError(err);
   });

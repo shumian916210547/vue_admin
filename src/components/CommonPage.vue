@@ -1,4 +1,11 @@
 <template>
+  <section v-if="blocked" class="page-recovery" role="alert" :aria-busy="restarting">
+    <strong>{{ displayName || className }} · {{ blocked === "fields" ? "无法读取字段配置" : blocked === "views" ? "无法确认个人视图" : "默认视图未载入" }}</strong>
+    <p>{{ blocked === "fields" ? "尚未读取业务记录。请确认表配置、网络和查看权限。" : "未自动改用全部记录。可以重试，或仅本次使用原表查询。" }}</p>
+    <el-button size="small" type="primary" :disabled="restarting" @click="initialize()">{{ blocked === "fields" ? "重新读取字段" : "重试默认配置" }}</el-button>
+    <el-button v-if="blocked !== 'fields'" size="small" :disabled="restarting" @click="initialize(true)">本次打开原表</el-button>
+  </section>
+  <template v-else>
   <CommonTable
     v-model:queryVal="draft"
     :applied-query="appliedQuery"
@@ -85,6 +92,7 @@
     :dataMap="previewMap.data"
   >
   </CommonPreview>
+  </template>
 </template>
 
 <script setup>
@@ -164,7 +172,11 @@ provide("schemaFields", schemaFields);
  * @returns {Promise<void>} 更新字段和列元数据；查询失败向初始化入口抛出。
  */
 const loadFields = async (query) => {
-  const result = await findSchema(query);
+  const result = await findSchema(query, props.personalViews);
+  const config = result?.get("fields");
+  if (props.personalViews && (!config || Array.isArray(config) || typeof config !== "object" || !Object.keys(config).length)) {
+    throw new Error("字段配置不可用");
+  }
   if (!result) return;
   displayName.value = result.get("nickName") || props.className;
 
@@ -238,7 +250,8 @@ const saving = ref(false);
 const deleting = ref(false);
 /** 递增请求序号使最后发出的查询拥有提交结果的权限；卸载后也不再更新状态。 */
 let loadVersion = 0;
-onBeforeUnmount(() => { disposed = true; loadVersion += 1; });
+let listController;
+onBeforeUnmount(() => { disposed = true; loadVersion += 1; listController?.abort(); });
 
 /**
  * 按当前统一分页与筛选状态加载业务表数据。成功加载不再提示“数据获取成功”，避免翻页、筛选时
@@ -247,11 +260,14 @@ onBeforeUnmount(() => { disposed = true; loadVersion += 1; });
  * @returns {Promise<boolean|undefined>} 成功提交返回 true，失败或请求过期不返回值。
  */
 const loadData = async (query) => {
+  if (disposed) return;
   const version = ++loadVersion;
+  listController?.abort();
+  listController = new AbortController();
   tableLoading.value = true;
   const submitted = deepClone(query);
   try {
-    const result = await findList(submitted);
+    const result = await findList(submitted, {}, listController.signal);
     if (version !== loadVersion) return;
     failure.value = null;
     const records = Array.isArray(result?.data) ? result.data : [];
@@ -305,6 +321,10 @@ const loadData = async (query) => {
 async function retryQuery() {
   const retry = failure.value?.retry;
   if (!retry || tableLoading.value) return;
+  if (Object.hasOwn(failure.value, "view")) {
+    await restoreView(failure.value.view);
+    return;
+  }
   if (retry.sort && !visibleColumns.value.some((column) => column.key === retry.sort.field)) {
     failure.value = { message: "排序列已隐藏，请先恢复列" };
     return;
@@ -497,15 +517,18 @@ const visibleColumns = computed(() => {
 
 /**
  * 读取个人配置，不影响业务查询的可用性。
- * @returns {Promise<void>} 更新仅限本表的视图快照。失败时保留普通查询和手动重试。
+ * @returns {Promise<boolean>} 返回是否可继续首次查询。旧版本没有视图服务时兼容原表。
  */
 async function reloadViews() {
   try {
     workspace.value = await fetchViews(props.className);
     viewError.value = "";
-  } catch {
+    return true;
+  } catch (error) {
     workspace.value = null;
     viewError.value = "个人视图暂不可用，仍可正常查询";
+    // 旧服务没有个人视图端点，仍允许原有表格工作。明确的服务故障需本人决定是否扩大到原表。
+    return !error.normalized || [404,405].includes(error.status);
   }
 }
 
@@ -526,6 +549,7 @@ async function restoreView(item) {
   const loaded = await loadData(queryState);
   if (version !== loadVersion) return;
   if (!loaded) {
+    if (failure.value?.retry) failure.value.view = item;
     Object.assign(queryState, previous, { sort: previous.sort, exact: previous.exact, total: appliedQuery.value ? previous.total : 0 });
     return;
   }
@@ -534,18 +558,44 @@ async function restoreView(item) {
   appearance.value = view ? { columns: view.columns, density: view.density, cards: item.cards } : null;
 }
 
-try {
-  await loadFields(queryState);
-} catch (error) {
-  ElNotification.error({ title: "字段加载失败", message: error.message || "请刷新页面后重试。" });
+const blocked = ref(""), restarting = ref(false);
+let fieldsReady = false;
+/**
+ * @param {boolean} [original] 仅本人显式要求时，临时略过故障中的个人默认配置，不修改已保存的视图。
+ * @returns {Promise<void>} 字段失败时不发起后续请求。视图查询出错时不自动回退到更宽的范围。
+ * 重试始终重新读取个人配置并走当前授权，不重放写入。
+ */
+async function initialize(original = false) {
+  if (disposed || restarting.value) return;
+  restarting.value = true;
+  try {
+    if (!fieldsReady) {
+      try {
+        await loadFields(queryState);
+        fieldsReady = true;
+      } catch {
+        blocked.value = "fields";
+        return;
+      }
+    }
+    if (disposed) return;
+    if (props.personalViews && !original) {
+      if (!await reloadViews()) { blocked.value = "views"; return; }
+      if (disposed) return;
+      const initial = workspace.value?.items.find(item => item.id === workspace.value.defaultId);
+      if (initial?.view) {
+        await restoreView(initial);
+        blocked.value = appliedQuery.value ? "" : "default";
+        return;
+      }
+      if (initial?.stale) ElNotification.warning({ title: "默认视图已失效", message: "字段发生变化，请在个人视图中重新配置。" });
+    }
+    if (original) await restoreView(null);
+    else await loadData(queryState);
+    blocked.value = "";
+  } finally { restarting.value = false; }
 }
-if (props.personalViews) {
-  await reloadViews();
-  const initial = workspace.value?.items.find((item) => item.id === workspace.value.defaultId);
-  if (initial?.view) await restoreView(initial);
-  if (initial?.stale) ElNotification.warning({ title: "默认视图已失效", message: "字段发生变化，请在个人视图中重新配置。" });
-}
-if (!appliedQuery.value) await loadData(queryState);
+await initialize();
 
 /* 将组件内方法暴露出来，使其他组件可以访问 */
 /** @param {string} routeId 管理员主动选择的待挂载路由。 @returns {void} 只启动模块新增草稿，沿用现有表单及权限。 */
@@ -558,6 +608,17 @@ defineExpose({ loadData, queryState, tableData });
 </script>
 
 <style lang="scss" scoped>
+.page-recovery {
+  padding: var(--app-space);
+  margin: 12px;
+  border: 1px solid var(--app-border-soft);
+  background: var(--app-surface);
+  border-radius: var(--app-radius);
+  color: var(--app-ink);
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+  :deep(.el-button) { margin: 4px 8px 4px 0; }
+}
 .page-notice {
   margin: 0;
   color: var(--app-text);
