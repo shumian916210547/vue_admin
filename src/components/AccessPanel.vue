@@ -70,8 +70,9 @@
           </div>
           <p v-if="rows && !rows.items.length" role="status">当前条件下没有记录</p>
           <article v-for="row in rows?.items" :key="row.id">
-            <strong>{{ row.class_name }} · {{ cases ? states[row.state] : row.decision === 'adjust' ? "需要调整" : "建议保留" }}</strong>
-            <p>{{ time(row.created_at) }} · {{ row.person }} · 页面 {{ row.page_id }}</p>
+            <strong>{{ row.pageName || row.class_name }} · {{ cases ? states[row.state] : row.decision === 'adjust' ? "需要调整" : "建议保留" }}</strong>
+            <p>{{ row.memberName || "本人" }} · {{ time(row.created_at) }}</p>
+            <details><summary>核对标识</summary>{{ row.class_name }} · 成员 {{ row.person }} · 页面 {{ row.page_id }}</details>
             <template v-if="cases">
               <p>{{ intent(row.requested, row.capability) }} · {{ row.reason }}</p>
               <p v-if="row.decision">{{ time(row.decided_at) }} · {{ row.reviewer }} · {{ row.decision }}</p>
@@ -251,7 +252,7 @@ function act(action, row) {
     const note = comments.value[row.id];
     if (admin && !note?.trim()) { error.value = "请先填写办理说明"; return; }
     try {
-      await ElMessageBox.confirm(`${row.class_name} · ${intent(row.requested, row.capability)} → ${states[action]}。此操作不改变授权。`,
+      await ElMessageBox.confirm(`${row.memberName || "本人"}（${row.person}）· ${row.pageName || row.class_name} · ${intent(row.requested, row.capability)} → ${states[action]}。此操作不改变授权。`,
         "确认办理", { confirmButtonText: "确认办理", cancelButtonText: "返回" });
     } catch { return; }
     await send(action, { id: row.id, note });
@@ -265,6 +266,7 @@ function act(action, row) {
 .access :is(fieldset, article) { display: grid; gap: 10px; min-width: 0; margin: 0; padding: 0; border: 0; }
 .access article { padding: 12px; border: 1px solid var(--el-border-color); border-radius: 10px; }
 .access p { margin: 0; }
+.access summary { cursor: pointer; color: var(--el-color-primary); }
 .access [role="alert"] { color: var(--el-color-danger); position: sticky; top: 0; background: var(--el-bg-color); z-index: 2; }
 .access__bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .access .el-button { margin: 0; }

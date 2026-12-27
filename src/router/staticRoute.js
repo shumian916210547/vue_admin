@@ -1,4 +1,5 @@
-import Layout from "@/components/Layout";
+/** 布局和认证后工具只在进入受保护页面时加载，登录页无需先下载。 */
+const Layout = () => import("@/components/Layout");
 
 /**
  * 所有已认证用户均可访问的固定工作页。它们不依赖 Module 元数据，因此首次部署、
