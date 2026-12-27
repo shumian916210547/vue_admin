@@ -31,13 +31,14 @@
           <template #header>
             <div class="management-page__card-header">
               <span class="management-page__card-title"><el-icon><OfficeBuilding /></el-icon> 企业组织树</span>
-              <el-button size="small" v-auth="['permission:insert', permissions]" type="primary" link @click="openOrganizationModal('create', null)">
+              <el-button size="small" v-auth="['permission:insert', permissions]" type="primary" link :disabled="loading || waiting || !!loadError" @click="openOrganizationModal('create', null)">
                 <template #icon><el-icon><Plus /></el-icon></template>
                 新建根组织
               </el-button>
             </div>
           </template>
-          <div class="organization-page__tree app-scrollbar">
+          <el-button v-if="organizations.length" size="small" class="org-toggle" @click="treeMode = !treeMode">{{ treeMode ? "返回目录" : "浏览层级" }}</el-button>
+          <div v-if="treeMode" class="organization-page__tree app-scrollbar">
             <el-tree
               v-if="organizationTreeData.length"
               :data="organizationTreeData"
@@ -45,7 +46,6 @@
               :current-node-key="selectedOrganizationId"
               :props="{ label: 'title', children: 'children' }"
               highlight-current
-              default-expand-all
               @node-click="handleOrganizationSelect"
             >
               <template #default="{ data }">
@@ -55,8 +55,11 @@
                 </span>
               </template>
             </el-tree>
-            <el-empty v-else description="暂无组织节点，请从总部开始创建" />
+            <el-empty v-else description="暂无可显示的层级" />
           </div>
+          <OrganizationDirectory v-else-if="organizations.length" ref="directory" :records="organizations"
+            :selected="selectedOrganizationId" :types="organizationTypeOptions" @choose="selectedOrganizationId = $event" />
+          <el-empty v-else-if="!loading" :description="loadError ? '请重新读取组织' : '暂无组织节点，请从总部开始创建'" />
         </el-card>
       </el-col>
 
@@ -65,7 +68,8 @@
           <template #header>
             <span class="management-page__card-title"><el-icon><Setting /></el-icon> {{ selectedOrganization ? "组织节点详情" : "组织配置说明" }}</span>
           </template>
-          <template v-if="selectedOrganization">
+          <template v-if="selectedOrganization && !loading && !loadError">
+            <p class="org-current" role="status">当前操作对象 · {{ selectedOrganization.name }} · {{ selectedOrganization.code || selectedOrganization.objectId }}</p>
             <el-descriptions :column="2" border size="small">
               <el-descriptions-item label="组织名称">{{ selectedOrganization.name }}</el-descriptions-item>
               <el-descriptions-item label="组织编码">{{ selectedOrganization.code || "未设置" }}</el-descriptions-item>
@@ -91,13 +95,15 @@
                 编辑节点
               </el-button>
               <el-popconfirm
-                title="仅可删除没有下级节点、未被成员或业务数据引用的空组织，确认继续吗？"
+                :key="selectedOrganization.objectId"
+                :title="'确认删除空组织 ' + selectedOrganization.name + '（' + (selectedOrganization.code || selectedOrganization.objectId) + '）？'"
+                :disabled="waiting"
                 confirm-button-text="删除"
                 cancel-button-text="取消"
                 @confirm="handleDeleteOrganization"
               >
                 <template #reference>
-                <el-button size="small" v-auth="['permission:remove', permissions]" type="danger">
+                <el-button size="small" v-auth="['permission:remove', permissions]" type="danger" :loading="waiting">
                   <template #icon><el-icon><Delete /></el-icon></template>
                   删除空组织
                 </el-button>
@@ -114,9 +120,11 @@
     <el-dialog
       v-model="organizationModal.visible"
       :title="organizationModal.mode === 'create' ? '新建组织节点' : '编辑组织节点'"
-      @close="closeOrganizationModal"
+      width="min(680px, 94vw)"
+      :close-on-click-modal="!organizationModal.submitting" :close-on-press-escape="!organizationModal.submitting"
+      :show-close="!organizationModal.submitting" @close="closeOrganizationModal"
     >
-      <el-form size="small" ref="organizationFormRef" :model="organizationForm" :rules="organizationRules" label-position="top">
+      <el-form size="small" ref="organizationFormRef" :disabled="organizationModal.submitting" :model="organizationForm" :rules="organizationRules" label-position="top">
         <el-form-item label="组织名称" prop="name">
           <el-input size="small" v-model="organizationForm.name" placeholder="例如：华北区域公司" maxlength="100" />
         </el-form-item>
@@ -146,7 +154,7 @@
             node-key="key"
             :props="{ label: 'title', value: 'value', children: 'children' }"
             clearable
-            default-expand-all
+            check-strictly filterable
             placeholder="不选择则作为企业根组织"
           />
         </el-form-item>
@@ -158,7 +166,7 @@
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button size="small" @click="closeOrganizationModal">取消</el-button>
+        <el-button size="small" @click="closeOrganizationModal" :disabled="organizationModal.submitting">取消</el-button>
         <el-button size="small" type="primary" :loading="organizationModal.submitting" @click="submitOrganization">保存</el-button>
       </template>
     </el-dialog>
@@ -177,11 +185,12 @@ import {
 import { computed, onMounted, reactive, ref } from "vue";
 import { ElNotification } from "element-plus";
 
+import OrganizationDirectory from "@/components/OrganizationDirectory.vue";
 import { Mixins } from "@/mixins";
 import {
   createOrganization,
   deleteOrganization,
-  getOrganizationOverview,
+  getOrganizationDirectory,
   updateOrganization,
 } from "@/service/organization.service";
 
@@ -196,7 +205,9 @@ const organizationTypeOptions = [
 const loading = ref(false);
 const loadError = ref("");
 const organizations = ref([]);
-const tree = ref([]);
+const treeMode = ref(false);
+const directory = ref(null);
+const waiting = ref(false);
 const selectedOrganizationId = ref("");
 const organizationFormRef = ref();
 const organizationModal = reactive({ visible: false, mode: "create", submitting: false });
@@ -220,22 +231,21 @@ const organizationRules = {
   rank: [{ type: "number", min: 0, max: 999999, message: "排序需在 0 到 999999 之间", trigger: "change" }],
 };
 
-/**
- * 将 BFF 组织树转换为 Element Plus Tree 和 TreeSelect 需要的节点结构。
- * @param {Array<Record<string, unknown>>} nodes 服务端返回的组织树节点数组。
- * @returns {Array<Record<string, unknown>>} 含 title、key、value、children 的组件节点数组。
- */
-const toTreeData = (nodes) =>
-  (nodes || []).map((node) => ({
-    key: node.objectId,
-    value: node.objectId,
-    title: node.name,
-    isActive: node.isActive,
-    disabled: node.isActive === false,
-    children: toTreeData(node.children),
-  }));
-
-const organizationTreeData = computed(() => toTreeData(tree.value));
+// 保留不到达根节点的异常记录供目录定位，层级视图只取可以沿父指针还原的根和下级。
+const organizationTreeData = computed(() => {
+  const nodes = new Map(organizations.value.map(item => [item.objectId, {
+    key: item.objectId, value: item.objectId, title: item.name, isActive: item.isActive,
+    disabled: item.isActive === false, children: [],
+  }]));
+  const roots = [];
+  for (const org of organizations.value) {
+    const current = nodes.get(org.objectId);
+    const parent = nodes.get(org.parentId);
+    if (!parent) roots.push(current);
+    else if (parent !== current) parent.children.push(current);
+  }
+  return roots;
+});
 const organizationSelectTree = computed(() => organizationTreeData.value);
 const selectedOrganization = computed(() =>
   organizations.value.find((organization) => organization.objectId === selectedOrganizationId.value)
@@ -281,16 +291,21 @@ const resetOrganizationForm = (parentId = undefined) => {
  * @returns {Promise<void>} 加载完成或错误通知显示后兑现。
  */
 const reloadOverview = async () => {
+  if (loading.value) return;
   loading.value = true;
   loadError.value = "";
   try {
-    const overview = await getOrganizationOverview();
-    tree.value = Array.isArray(overview?.tree) ? overview.tree : [];
-    organizations.value = Array.isArray(overview?.organizations) ? overview.organizations : [];
+    const overview = await getOrganizationDirectory();
+    if (!Array.isArray(overview?.organizations)) throw new Error("组织目录格式异常");
+    organizations.value = [...overview.organizations].sort((a, b) =>
+      a.rank - b.rank || a.name.localeCompare(b.name, "zh-CN") || a.objectId.localeCompare(b.objectId));
     if (!organizations.value.some((organization) => organization.objectId === selectedOrganizationId.value)) {
       selectedOrganizationId.value = organizations.value[0]?.objectId || "";
     }
   } catch (error) {
+    organizations.value = [];
+    selectedOrganizationId.value = "";
+    treeMode.value = false;
     loadError.value = error?.message || "组织配置加载失败，请稍后重试。";
   } finally {
     loading.value = false;
@@ -322,6 +337,7 @@ const handleOrganizationSelect = (data, node) => {
  * @returns {void} 打开弹窗并重置或填充表单状态。
  */
 const openOrganizationModal = (mode, organizationId) => {
+  if (loading.value || waiting.value || loadError.value) return;
   organizationModal.mode = mode;
   if (mode === "edit") {
     const organization = organizations.value.find((item) => item.objectId === organizationId);
@@ -348,9 +364,10 @@ const closeOrganizationModal = () => {
  * @returns {Promise<void>} 保存成功后刷新组织树并显示成功通知；失败时保留弹窗内容。
  */
 const submitOrganization = async () => {
+  if (organizationModal.submitting || !organizationModal.visible) return;
+  organizationModal.submitting = true;
   try {
     await organizationFormRef.value?.validate?.();
-    organizationModal.submitting = true;
     const payload = {
       name: organizationForm.name,
       code: organizationForm.code,
@@ -360,8 +377,11 @@ const submitOrganization = async () => {
       isActive: organizationForm.isActive,
       remark: organizationForm.remark,
     };
-    if (organizationModal.mode === "create") await createOrganization(payload);
-    else await updateOrganization(organizationForm.objectId, payload);
+    const saved = organizationModal.mode === "create" ? await createOrganization(payload)
+      : await updateOrganization(organizationForm.objectId, payload);
+    selectedOrganizationId.value = saved.objectId;
+    treeMode.value = false;
+    directory.value?.reset();
     ElNotification.success({ title: "组织管理", message: "组织节点已保存。" });
     closeOrganizationModal();
     await reloadOverview();
@@ -378,14 +398,18 @@ const submitOrganization = async () => {
  * @returns {Promise<void>} 删除成功后刷新组织树；失败时展示服务端可读错误。
  */
 const handleDeleteOrganization = async () => {
-  if (!selectedOrganization.value) return;
+  if (!selectedOrganization.value || waiting.value || loading.value || loadError.value) return;
+  const id = selectedOrganization.value.objectId;
+  waiting.value = true;
   try {
-    await deleteOrganization(selectedOrganization.value.objectId);
+    await deleteOrganization(id);
     ElNotification.success({ title: "组织管理", message: "空组织节点已删除。" });
-    selectedOrganizationId.value = "";
+    if (selectedOrganizationId.value === id) selectedOrganizationId.value = "";
     await reloadOverview();
   } catch (error) {
     ElNotification.error({ title: "删除失败", message: error?.message || "该组织仍被引用，暂时不能删除。" });
+  } finally {
+    waiting.value = false;
   }
 };
 
@@ -438,6 +462,9 @@ onMounted(() => {
   flex-direction: column;
 }
 
+.org-current { overflow-wrap: anywhere; font-size: 14px; font-weight: 600; }
+.org-toggle { align-self: flex-start; margin-bottom: 8px; }
+.organization-page__detail-card :deep(.el-descriptions__content) { overflow-wrap: anywhere; }
 .organization-page__tree {
   min-width: 0;
   min-height: 360px;
@@ -469,6 +496,7 @@ onMounted(() => {
 }
 
 @media (max-width: 768px) {
+  .organization-page__tree-card, .organization-page__detail-card { height: auto; }
   .organization-page__tree {
     min-height: 280px;
     max-height: 45vh;
