@@ -30,3 +30,16 @@ const map = ["", "qty", "state"];
 assert.deepEqual(project(draft, map), { lines: [2, 3], cells: [["0", " "], ["1", "否"]] });
 assert.deepEqual(project(draft, map, true), { lines: [1], cells: [["0", ""]] });
 console.log("PASS 原稿隔离、暂缓分流、行号还原、空白填补、精确替换和忽略列剔除");
+
+import { related, allowedRules } from "../src/utils/policy.mjs";
+const fields = [{ key: "amount", type: "Number" }, { key: "target", type: "Number" }, { key: "state", type: "String" }];
+const pair = { key: "amount", kind: "ceiling", value: "target" };
+assert.deepEqual(related(pair, fields), [fields[1]]);
+assert(allowedRules(pair, fields, true).some(([kind]) => kind === "ceiling"));
+assert(!allowedRules(pair, fields, false).some(([kind]) => kind === "ceiling"));
+assert(!allowedRules(pair, fields, true).some(([kind]) => kind === "oneOf"));
+assert(!allowedRules(pair, [fields[0]], true).some(([kind]) => kind === "ceiling"));
+const combined = { ...policy, fields: fields.slice(0, 2), rules: [pair] };
+assert.deepEqual(parsePolicy(JSON.stringify(combined)), combined);
+assert.throws(() => parsePolicy(JSON.stringify({ ...combined, fields: fields.slice(0, 1) })));
+console.log("PASS 关联字段候选、分类型配置、旧版能力降级、移交遗漏第二列即阻止");
