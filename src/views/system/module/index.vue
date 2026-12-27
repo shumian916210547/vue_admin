@@ -1,7 +1,7 @@
 <template>
   <section class="module-page list-page">
-    <CommonPage ref="commonPage" :className="'Module'" @add="handleAdd" :innerContainer="true" innerContainerTitle="新增">
-      <template #top>
+    <CommonPage ref="commonPage" @saved="refreshGuide" :className="'Module'" @add="handleAdd" :innerContainer="true" innerContainerTitle="新增">
+      <template #top="{ draftModule }">
         <header class="module-page__heading management-page__heading">
           <div>
             <span class="management-page__eyebrow">导航与权限</span>
@@ -9,7 +9,11 @@
             <p>维护后台菜单模块及其子路由，路由可关联到已配置的数据表页面或组件。</p>
           </div>
         </header>
-      <SetupBar ref="guide" />
+        <SetupBar ref="guide">
+          <template #default="{ page, blocked }">
+            <el-button v-if="page.canDraftMenu" :disabled="blocked" size="small" @click="draftModule(page.pageId)">携此页新建模块草稿</el-button>
+          </template>
+        </SetupBar>
       </template>
       <!-- 路由列表 -->
       <template #innerContainer="{ record }">
@@ -108,6 +112,8 @@ const routeId = await queryRouteId();
 const permissions = await queryPermission(routeId);
 
 const commonPage = ref();
+/** @returns {void} 模块新增、修改和删除成功后刷新本人的开通目标，未开启引导不查询。 */
+function refreshGuide() { if (guide.value?.active) void guide.value.refresh(); }
 const saving = ref(false);
 const modalState = reactive({
   type: "add",

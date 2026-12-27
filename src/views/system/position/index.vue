@@ -18,7 +18,15 @@
           </el-button>
         </div>
       </header>
-      <SetupBar ref="guide" />
+      <SetupBar ref="guide">
+        <template #default="{ page, blocked }">
+          <div v-if="page.mounted && routes.some(row => row.objectId === page.pageId)" class="position-page__quick">
+            <el-button size="small" :disabled="blocked || loading || !!loadError" @click="draftPosition(page.pageId,false)">起草本页查看岗位</el-button>
+            <el-button size="small" :disabled="blocked || loading || !!loadError || !canAdd(page.pageId)" @click="draftPosition(page.pageId,true)">起草本页查看和新增岗位</el-button>
+            <span>只填入当前页，需核对后保存。</span>
+          </div>
+        </template>
+      </SetupBar>
 
       <el-alert
         v-if="loadError"
@@ -460,6 +468,19 @@ const selectedPagePermissions = () =>
       };
     });
 
+/** @param {string} id 目标路由。 @returns {boolean} 当前实时目录是否支持填报。 */
+function canAdd(id) {
+  const route = routes.value.find(item => item.objectId === id);
+  return !!route && getAvailablePagePermissions(route).includes("permission:insert");
+}
+/** @param {string} id 目标路由。 @param {boolean} add 管理员是否明确要求新增。 @returns {void} 仅准备一个待审草稿，保存仍走完整校验。 */
+function draftPosition(id, add) {
+  if (positionModal.visible || loading.value || loadError.value || !routes.value.some(item => item.objectId === id) || (add && !canAdd(id))) return;
+  openPositionModal("create");
+  const page = positionForm.pages.find(item => item.routeId === id);
+  page.enabled = true;
+  page.permissions = add ? ["permission:query","permission:insert"] : ["permission:query"];
+}
 const previewDraft = ref(null);
 
 /**
@@ -697,4 +718,5 @@ onMounted(() => {
     max-width: 100%;
   }
 }
+.position-page__quick { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; }
 </style>
