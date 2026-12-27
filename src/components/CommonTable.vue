@@ -153,6 +153,7 @@
               >
                 重置
               </el-button>
+              <RelatedOptions v-if="business" :sources="relations" :busy="tableLoading" />
               <el-button size="small" :disabled="!hasExportColumns || tableLoading" @click="openExport">导出</el-button>
             </div>
           </el-col>
@@ -249,6 +250,8 @@
 </template>
 
 <script setup>
+import RelatedOptions from "./RelatedOptions.vue";
+import { useRelatedOptions } from "@/service/relatedOptions";
 import { computed, reactive, ref, watch, onBeforeUnmount } from "vue";
 import { ElNotification } from "element-plus";
 
@@ -561,9 +564,10 @@ const relatedTables = new Set(
     .map((fieldName) => props.fields[fieldName]?.componentOption?.selectTable)
     .filter(Boolean)
 );
-for (const className of relatedTables) {
-  void loadSelectOptions(className);
-}
+const relations = useRelatedOptions(selectoptions, () => filterFields
+  .map(key => props.fields[key]).filter(field => getEditComponent(field) === "ElSelect"));
+if (props.business) void relations.read();
+else for (const className of relatedTables) void loadSelectOptions(className);
 
 const currentPage = computed(() => Number(props.queryState?.current || props.queryState?.pageNum) || 1);
 const pageSize = computed(() => Number(props.queryState?.pageSize) || 10);

@@ -83,6 +83,7 @@
           <el-button v-if="remote" :disabled="busy || unresolved" size="small" type="primary" @click="reconcile">采纳并继续编辑</el-button>
         </details>
       </section>
+      <RelatedOptions v-if="business" :sources="relations" :busy="busy" />
       <el-form
         ref="formRef"
         class="common-form-modal__form"
@@ -225,14 +226,16 @@
       <UnconfirmedInsert v-if="unknownInsert" :attempt="unknownInsert" @allow="acknowledged = $event" />
       <p v-else-if="saveError" role="alert"><strong>操作未完成</strong>　{{ saveError }}</p>
       <el-button size="small" :disabled="busy" @click="confirmExit()">取消</el-button>
-      <el-button v-if="business && type === 'add'" size="small" :disabled="busy || guardInsert" @click="handleOk(true)">保存并继续</el-button>
-      <el-button size="small" type="primary" :disabled="guardInsert || !!remote || (business && type === 'edit' && !localKeys.length)"
+      <el-button v-if="business && type === 'add'" size="small" :disabled="busy || guardInsert || waitingForOptions" @click="handleOk(true)">保存并继续</el-button>
+      <el-button size="small" type="primary" :disabled="guardInsert || waitingForOptions || !!remote || (business && type === 'edit' && !localKeys.length)"
         :loading="busy" @click="handleOk()">确认</el-button>
     </template>
   </el-dialog>
 </template>
 
 <script setup>
+import RelatedOptions from "./RelatedOptions.vue";
+import { useRelatedOptions } from "@/service/relatedOptions";
 import { Close, FullScreen } from "@element-plus/icons-vue";
 import { ElMessageBox, ElNotification } from "element-plus";
 import { computed, nextTick, reactive, ref, watch } from "vue";
@@ -299,11 +302,15 @@ const guardInsert = computed(() => !!props.unknownInsert && !acknowledged.value)
 const busy = computed(() => props.saving || validating.value || reading.value);
 const visible = ref(props.modelValue);
 const formState = reactive({});
-const selectoptions = reactive({});
+const selectoptions = reactive(Object.create(null));
 const selectoptionsCopy = reactive({});
 const formFieldKeys = computed(() =>
   Object.keys(props.fields || {}).filter((key) => props.fields[key]?.editComponent)
 );
+const relations = useRelatedOptions(selectoptions, () => formFieldKeys.value.map(key => props.fields[key]));
+const waitingForOptions = computed(() => props.business && (relations.pending.value ||
+  relations.failed.value.some(source => formFieldKeys.value.some(key =>
+    props.fields[key]?.required && componentOption(key).selectTable === source.name))));
 const hasRichText = computed(() =>
   formFieldKeys.value.some((key) => getEditComponent(props.fields[key]) === "RichTextEditor")
 );
@@ -437,6 +444,7 @@ watch(
  */
 watch(visible, (nextVisible) => {
   if (!nextVisible) {
+    if (props.business) relations.release();
     generation++;
     carry.value = [];
     sourceId.value = "";
@@ -666,6 +674,15 @@ const loadSelectOptions = async (className) => {
  * @returns {Promise<void>} 所有关联选项加载和 Pointer 标准化完成后兑现。
  */
 const loadAllSelectOptions = async () => {
+  if (props.business) {
+    for (const key of formFieldKeys.value) {
+      if (props.fields[key]?.isPointer && Array.isArray(formState[key])) {
+        formState[key] = formState[key].map(item => item && typeof item === "object" ? item.objectId : item);
+      }
+    }
+    await relations.read();
+    return;
+  }
   const classNames = [
     ...new Set(
       formFieldKeys.value
@@ -732,7 +749,7 @@ const fieldRules = (field, key) => [
  * @returns {Promise<void>} 校验成功后触发 onOk；失败时保留弹窗和字段提示。
  */
 const handleOk = async (again = false) => {
-  if (busy.value || remote.value || guardInsert.value) return;
+  if (busy.value || remote.value || guardInsert.value || waitingForOptions.value) return;
   const partial = props.business && props.type === "edit";
   if (partial && (!version.value || !localKeys.value.length)) {
     message.value = "请核对记录版本和修改项";
