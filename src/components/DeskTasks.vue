@@ -1,9 +1,10 @@
 <template>
   <section class="desk" aria-label="我的工作台">
     <div class="desk__heading">
-      <h2>我的待办 <small v-if="state">{{ pending.length }} 项未完成</small></h2>
+      <h2>我的待办 <small v-if="state">{{ counts.open }} 项未完成</small></h2>
       <div class="desk__buttons">
         <el-button :loading="busy" size="small" @click="sync()">刷新工作台</el-button>
+        <el-button v-if="state?.planning" size="small" :disabled="busy" @click="planning = true">个人排期</el-button>
         <el-button type="primary" :disabled="!state || busy" size="small" @click="edit()">添加待办</el-button>
       </div>
     </div>
@@ -11,7 +12,7 @@
     <template v-if="state">
       <div class="desk__buttons" aria-label="筛选待办">
         <el-button v-for="choice in filters" :key="choice.id" size="small" :type="filter === choice.id ? 'primary' : 'default'"
-          :aria-pressed="filter === choice.id" @click="select(choice.id)">{{ choice.label }} {{ count(choice.id) }}</el-button>
+          :aria-pressed="filter === choice.id" @click="select(choice.id)">{{ choice.label }} {{ counts[choice.id] }}</el-button>
         <el-button v-if="filter === 'done' && filtered.length" size="small" text type="danger" :disabled="busy" @click="remove()">清理已完成</el-button>
       </div>
       <p v-if="!filtered.length" class="desk__empty">{{ filter === "open" ? "没有未完成事项。可添加待办，关联下次要处理的页面。" : "此分类暂无事项。" }}</p>
@@ -48,6 +49,7 @@
         </div>
       </div>
     </template>
+    <DeskAgenda v-if="planning" :today="today" @close="planning = false" />
     <el-dialog v-model="editing" :title="draft.id ? '编辑待办' : '添加待办'" width="min(480px, 94vw)" append-to-body destroy-on-close>
       <el-form label-position="top" @submit.prevent="save">
         <el-form-item label="事项标题" required>
@@ -64,25 +66,40 @@
         <el-form-item label="优先级">
           <el-radio-group v-model="draft.priority"><el-radio-button value="normal">普通</el-radio-button><el-radio-button value="high">重要</el-radio-button></el-radio-group>
         </el-form-item>
+        <section v-if="refreshed" role="status" class="desk__resolve">
+          <p>已合并未冲突的修改，请核对后再保存。{{ conflicts.length ? "请处理下列分歧。" : "" }}</p>
+          <div v-for="entry in conflicts" :key="entry.key">
+            <strong>{{ labels[entry.key] }}有修改</strong>
+            <p>当前草稿 · {{ display(entry.key, draft[entry.key]) }}</p>
+            <p>另一端 · {{ display(entry.key, entry.remote) }}</p>
+            <div class="desk__buttons">
+              <el-button size="small" @click="resolve(entry, false)">保留当前{{ labels[entry.key] }}</el-button>
+              <el-button size="small" @click="resolve(entry, true)">使用另一端{{ labels[entry.key] }}</el-button>
+            </div>
+          </div>
+        </section>
         <p>仅自己可见。请勿填写密钥或敏感业务信息。</p>
         <p v-if="error" role="alert">{{ error }} <el-button text @click="sync()">刷新工作台</el-button></p>
       </el-form>
       <template #footer>
         <el-button @click="editing = false">取消</el-button>
-        <el-button type="primary" :disabled="!draft.title.trim() || !state" :loading="busy" @click="save">保存待办</el-button>
+        <el-button type="primary" :disabled="!draft.title?.trim() || !state || conflicts.length" :loading="busy" @click="save">保存待办</el-button>
       </template>
     </el-dialog>
   </section>
 </template>
 
 <script setup>
-import { computed, inject, ref } from "vue";
+import { computed, defineAsyncComponent, inject, ref, watch } from "vue";
 import { ElMessageBox } from "element-plus";
 import { Mixins } from "@/mixins";
+import { taskCounts, reconcile } from "@/utils/schedule.mjs";
 import { taskList } from "@/service/desk";
 
+const DeskAgenda = defineAsyncComponent(() => import("@/components/DeskAgenda.vue"));
+const planning = ref(false);
 const props = defineProps({ now: { type: Date, required: true } });
-const { state, error, busy, pages, byId, recent, sync } = inject("desk");
+const { state, error, denied, busy, pages, byId, recent, sync } = inject("desk");
 const { toPage } = Mixins();
 const filters = [
   { id: "open", label: "未完成" }, { id: "today", label: "今天" },
@@ -91,31 +108,61 @@ const filters = [
 const filter = ref("open");
 const expanded = ref(false);
 const editing = ref(false);
-const draft = ref({});
+const draft = ref({}), baseline = ref(null), conflicts = ref([]), refreshed = ref(false);
+const labels = { title: "标题", due: "日期", priority: "优先级", page: "页面" };
 const today = computed(() => {
   const now = props.now;
   return [now.getFullYear(), String(now.getMonth() + 1).padStart(2, "0"), String(now.getDate()).padStart(2, "0")].join("-");
 });
 const tasks = computed(() => state.value?.tasks || []);
-const pending = computed(() => tasks.value.filter((task) => !task.done));
+const counts = computed(() => taskCounts(tasks.value, today.value));
+// 保存返回或手动刷新均更新快照。失权、他端移除后关闭草稿。冲突刷新不能让旧字段覆盖刚读到的修改。
+watch([state, denied], ([data, blocked]) => {
+  if (!editing.value || !draft.value.id || (!data && !blocked)) return;
+  const remote = data?.tasks.find((row) => row.id === draft.value.id);
+  if (!remote) {
+    editing.value = false;
+    draft.value = {};
+    conflicts.value = [];
+    baseline.value = null;
+    return;
+  }
+  const result = reconcile(baseline.value, draft.value, remote);
+  baseline.value = { ...remote };
+  draft.value = result.draft;
+  conflicts.value = result.conflicts;
+  refreshed.value = true;
+});
+/** @param {string} key 字段键。 @param {string|null} value 待核对值。 @returns {string} 仅展示当前可见的页面名称，不输出原标识。 */
+function display(key, value) {
+  if (key === "page" && value) return byId.value.get(value)?.name || "不可用";
+  if (key === "priority") return value === "high" ? "重要" : "普通";
+  return value || "未设置";
+}
+/** @param {object} item 当前分歧。 @param {boolean} remote 是否采用另一端值。 @returns {void} 只改本机未提交草稿。 */
+function resolve(item, remote) {
+  if (remote) draft.value[item.key] = item.remote;
+  conflicts.value = conflicts.value.filter((entry) => entry.key !== item.key);
+}
 const filtered = computed(() => taskList(tasks.value, today.value, filter.value));
 const visible = computed(() => expanded.value ? filtered.value : filtered.value.slice(0, 4));
 
-/** @param {string} key 分类。 @returns {number} 当前本人可见的任务数，无写入。 */
-function count(key) { return taskList(tasks.value, today.value, key).length; }
 /** @param {string} key 分类。 @returns {void} 切换列表并收起长列表。 */
 function select(key) { filter.value = key; expanded.value = false; }
 /** @param {object} item 当前授权页面。 @returns {void} 通过已注册的菜单和页签访问。 */
 function visit(item) { if (item) toPage(item.path, "chil" + item.id, item.name); }
 /** @param {object} [item] 省略创建新待办，传入时复制已保存数据。 @returns {void} 打开草稿，不写服务端。 */
 function edit(item) {
+  baseline.value = item ? { ...item } : null;
+  conflicts.value = [];
+  refreshed.value = false;
   draft.value = item ? { ...item } : { title: "", page: null, priority: "normal", due: "" };
   editing.value = true;
 }
 /** @returns {Promise<void>} 保存本人事项，失败不丢失输入。 */
 async function save() {
   const { id, title, due, priority, page } = draft.value;
-  if (!title.trim() || busy.value) return;
+  if (!title?.trim() || busy.value || conflicts.value.length) return;
   if (await sync({ action: id ? "edit" : "add", id, task: { title, due, priority, page: page || null } })) {
     editing.value = false;
     select(draft.value.done ? "done" : "open");
@@ -157,4 +204,5 @@ async function clearRecent() {
 .desk__recent { margin-top: 18px; }
 .desk__recent p { margin: 0; }
 .desk__note :deep(.el-button), .desk__buttons :deep(.el-button) { max-width: 100%; height: auto; white-space: normal; overflow-wrap: anywhere; }
+.desk__resolve { overflow-wrap: anywhere; background: var(--el-fill-color-light); border-radius: 8px; padding: 12px; }
 </style>

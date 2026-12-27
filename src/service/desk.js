@@ -48,6 +48,7 @@ export function taskList(tasks, today, filter) {
 export function useDesk(modules, route) {
   const state = ref(null);
   const busy = ref(false);
+  const denied = ref(false);
   const error = ref("");
   const opened = ref(false);
   const pages = computed(() => deskPages(modules.value, state.value?.pages));
@@ -72,11 +73,15 @@ export function useDesk(modules, route) {
       if (!Number.isInteger(result?.revision) || !["pins", "pages", "tasks", "recent"].every((key) => Array.isArray(result[key]))) {
         throw new Error("当前服务未提供个人工作台");
       }
-      if (alive) state.value = result;
+      if (alive) {
+        denied.value = false;
+        state.value = result;
+      }
       return true;
     } catch (cause) {
       if (!alive) return false;
-      if (!command || [401, 403].includes(cause.status)) state.value = null;
+      denied.value = [401, 403, 404].includes(cause.status);
+      if (!command || denied.value) state.value = null;
       error.value = command ? cause.message || "工作台更新失败" : "个人数据暂不可用，可继续搜索菜单";
       return false;
     } finally {
@@ -98,5 +103,5 @@ export function useDesk(modules, route) {
   watch(() => route.path, entered);
   onMounted(async () => { if (await sync()) remember(); });
   onBeforeUnmount(() => { alive = false; });
-  return { state, error, busy, pages, byId, pins, recent, sync, opened };
+  return { state, error, denied, busy, pages, byId, pins, recent, sync, opened };
 }

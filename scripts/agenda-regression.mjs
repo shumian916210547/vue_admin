@@ -1,0 +1,32 @@
+import assert from "node:assert/strict";
+import { calendar, sequence, shift, taskCounts, reconcile } from "../src/utils/schedule.mjs";
+
+assert.deepEqual(sequence("2028-01-31","monthly",3),["2028-01-31","2028-02-29","2028-03-31"]);
+assert.deepEqual(sequence("2026-12-25","weekday",2),["2026-12-25","2026-12-28"]);
+assert.deepEqual(sequence("2026-12-26","weekday",2),[]);
+assert.deepEqual(sequence("2026-12-30","weekly",2),["2026-12-30","2027-01-06"]);
+assert.deepEqual(sequence("9999-12-30","monthly",2),[]);
+assert.deepEqual(sequence("2026-02-29","daily",3),[]);
+assert.equal(shift("2026-03-01",-1),"2026-02-28");
+const tasks = [{ title: "事项,;\\"+"核对".repeat(23), due: "2026-12-27", page: "secret-page", priority: "high" }];
+const entries = [...tasks,{ due: "2026-12-26" },{ due: "2026-12-26", done: true },{ due: "" }];
+assert.deepEqual(taskCounts(entries,"2026-12-27"),{open:3,late:1,high:1,today:1,done:1});
+const wire = calendar(tasks, new Date("2026-12-27T00:00:00Z"));
+assert(!wire.includes("secret-page") && wire.includes("DTSTART;VALUE=DATE:20261227\r\n"));
+assert(wire.split("\r\n").every((line) => Buffer.byteLength(line) <= 75));
+assert(wire.replaceAll("\r\n ","").includes("SUMMARY:事项\\,\\;\\\\"+"核对".repeat(23)));
+assert.throws(() => calendar([{ title: "a\r\nBEGIN", due: "2026-12-27" }],new Date()));
+console.log("PASS 排期跨月回锚、周末与跨年、日期格式和倒排、计数、ICS 转义与 UTF-8 折行");
+const base = { title: "交接", due: "", priority: "normal", page: "one" };
+const local = { ...base, title: "本机", page: null, priority: "high" };
+const remote = { ...base, title: "远端", page: "two", due: "2027-12-31", done: true };
+const combined = reconcile(base, local, remote);
+assert.deepEqual(combined.draft, { ...local, due: remote.due, done: true });
+assert.deepEqual(combined.conflicts, [{ key: "title", remote: "远端" }, { key: "page", remote: "two" }]);
+assert.equal(reconcile(base, local, local).conflicts.length, 0);
+const sixty = Array.from({ length: 60 }, (_, i) => ({ done: i%2 === 0, due: "2026-12-25" }));
+let visited = 0;
+assert.deepEqual(taskCounts({ *[Symbol.iterator]() { for (const row of sixty) { visited++; yield row; } } }, "2026-12-26"),
+  { open: 30, late: 30, high: 0, today: 0, done: 30 });
+assert.equal(visited, 60);
+console.log("PASS 五类角标一次扫描 60 条、非重叠修改与多字段分歧合并");
