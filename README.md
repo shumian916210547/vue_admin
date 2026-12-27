@@ -228,3 +228,5 @@ npm audit
 入口仅加载登录表单所需的管理控件，首次进入管理页再加载其余控件。新增组件请同步 `src/protected-elements.js` 和 `src/element-styles.js`，并在构建后运行 `npm run test:toolchain`。见[登录与快捷访问](docs/SYSTEM_USAGE.md#登录与快捷访问)。
 
 操作员可以在[记录夹中安排个人跟进](docs/SYSTEM_USAGE.md#记录跟进)，批量收入、整理当前段，并在完成后原行变化时重新办理。
+
+在业务页的「岗位与指标」进入「我的指标」，可试算、调整原条件、对照同类指标以及找出缺样项。见[指标检查](docs/SYSTEM_USAGE.md#指标检查)。

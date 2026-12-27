@@ -61,7 +61,7 @@
     "serve": "vite",
     "build": "vite build",
     "security:check": "node scripts/security-check.js",
-    "test:regression": "node scripts/regression-check.js && node scripts/health-regression-check.js && node scripts/analysis-regression.mjs && node scripts/intake-regression.mjs && node scripts/review-regression.mjs && node scripts/followup-regression.mjs",
+    "test:regression": "node scripts/regression-check.js && node scripts/health-regression-check.js && node scripts/analysis-regression.mjs && node scripts/intake-regression.mjs && node scripts/review-regression.mjs && node scripts/followup-regression.mjs && node scripts/metrics-regression.mjs",
     "audit:prod": "npm audit --omit=dev --audit-level=high",
     "test:toolchain": "node scripts/toolchain-check.mjs"
   },
