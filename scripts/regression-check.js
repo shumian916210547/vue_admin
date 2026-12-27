@@ -153,6 +153,44 @@ async function main() {
   assert(!JSON.stringify(compact).includes("admin-only") && !JSON.stringify(compact).includes("old"));
   sessionStorage.removeItem("shumian_admin_auth_context");
   console.log("PASS 升级清除旧持久岗位与展开资料，保留本人邮箱、岗位和授权路由标识");
+  {
+    const targets = ["A","B","B","C","D","E","F"];
+    const requests = [];
+    let peak = 0, count = 0, offline = true, close;
+    const { useRelatedOptions } = loadSource("service/relatedOptions.js", {
+      vue:{ ref:value => ({value}),onBeforeUnmount:fn => { close = fn; } },
+      "@/utils/element":{ normalizeEditComponent:field => field },
+      "@/service/base.service":{
+        /** @param {string} name 合成候选表。 @param {*} where 默认范围。 @param {*} onPage 分页。 @param {object} options 取消信号。 @returns {Promise<object[]>} 模拟有界延迟与一个断线来源。 */
+        async findAll(name,where,onPage,options) {
+          requests.push({name,signal:options.signal});
+          peak = Math.max(peak,++count);
+          await new Promise(resolve => setImmediate(resolve));
+          count--;
+          if (offline && name === "C") throw new Error("offline");
+          return [{ name }];
+        },
+      },
+    });
+    const choices = Object.create(null);
+    const loader = useRelatedOptions(choices,() => targets.map(selectTable => ({componentOption:{selectTable}})));
+    await loader.read();
+    assert.equal(peak,3);
+    assert.deepEqual(requests.map(r => r.name),["A","B","C","D","E","F"]);
+    assert.equal(choices.C,undefined);
+    assert.equal(loader.failed.value.length,1);
+    offline = false;
+    await loader.read(true);
+    assert.equal(requests.length,7);
+    assert.equal(choices.C[0].name,"C");
+    const last = loader.read();
+    close();
+    await last;
+    assert(requests.at(-1).signal.aborted);
+    assert.equal(Object.keys(choices).length,0);
+    assert.equal(requests.length,10);
+    console.log("PASS 七个关联字段合并为六个来源，峰值三路，单项断连只重查一次，卸载丢弃在途结果及排队项");
+  }
   const service = loadSource("service/base.service.js", mocks, cache);
   for (const error of ["missing","same-page","invalid-id","invalid-count"]) {
     paginationError = error;
