@@ -32,6 +32,7 @@
         <BoardPanel :fields="fields" :columns="visibleColumns" :query="appliedQuery" :density="appearance?.density"
           :busy="tableLoading" @apply="restoreView" />
         <RecordAnalysis :fields="fields" :columns="visibleColumns" :query="appliedQuery" :busy="tableLoading" />
+        <RecordFolder :fields="fields" :columns="visibleColumns" :query="appliedQuery" :busy="tableLoading" :rows="tableData" />
         <ReviewPanel :query="appliedQuery" :busy="tableLoading" :rows="tableData" :columns="visibleColumns" />
         <IntakePanel :query="appliedQuery" :busy="tableLoading" @changed="loadData(queryState)" />
       </TableViews>
@@ -75,6 +76,7 @@ import TableViews from "@/components/TableViews.vue";
 import { fetchViews } from "@/service/views";
 import { computed, onBeforeUnmount, provide, reactive, ref } from "vue";
 import { ElNotification } from "element-plus";
+import RecordFolder from "@/components/RecordFolder.vue";
 import BoardPanel from "@/components/BoardPanel.vue";
 import ReviewPanel from "@/components/ReviewPanel.vue";
 import IntakePanel from "@/components/IntakePanel.vue";
