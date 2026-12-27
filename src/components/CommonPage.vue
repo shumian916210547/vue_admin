@@ -8,6 +8,7 @@
     :displayName="displayName"
     :tableColumns="visibleColumns"
     :density="appearance?.density"
+    :cards="appearance?.cards"
     :restored="restored"
     :tableData="tableData"
     :queryState="queryState"
@@ -33,7 +34,7 @@
       <p v-if="notice" role="status" class="page-notice">{{ notice }}</p>
       <TableViews
         v-if="personalViews && (workspace || viewError)" :class-name="className" :workspace="workspace" :error="viewError"
-        :columns="tableColumns" :layout="appearance" :query="appliedQuery" :busy="tableLoading"
+        :columns="tableColumns" :fields="fields" :layout="appearance" :query="appliedQuery" :busy="tableLoading"
         @apply="restoreView" @reload="reloadViews" @update="workspace = $event" @layout="appearance = $event"
       >
         <BoardPanel :fields="fields" :columns="visibleColumns" :query="appliedQuery" :density="appearance?.density"
@@ -506,7 +507,7 @@ async function restoreView(item) {
   }
   draft.value = deepClone(where);
   restored.value = { sort: view?.sort, exact: view?.exact || {} };
-  appearance.value = view ? { columns: view.columns, density: view.density } : null;
+  appearance.value = view ? { columns: view.columns, density: view.density, cards: item.cards } : null;
 }
 
 try {

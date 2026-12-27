@@ -162,7 +162,14 @@
 
     <div class="common-table__middle list-page__middle">
       <div class="common-table__data-wrap">
-        <el-table
+        <RecordCards v-if="showCards" v-loading="tableLoading" :rows="tableData" :layout="cards" :fields="fields" :columns="cardColumns">
+          <template v-if="renderedColumns.some((col) => col.key === 'operation')" #actions="{ row }">
+            <BusinessActions :row="row" :permissions="permissions" :inner-container-title="innerContainerTitle"
+                  @onPreview="emit('onPreview', $event)" @onAdd="emit('onAdd', $event)"
+                  @onEdit="emit('onEdit', $event)" @onDelete="emit('onDelete', $event)" />
+          </template>
+        </RecordCards>
+        <el-table v-else
           v-loading="tableLoading"
           class="common-table__data"
           :size="density"
@@ -197,49 +204,9 @@
           >
             <template #default="{ row }">
               <template v-if="column.key === 'operation'">
-                <div class="common-table__row-actions">
-                  <el-button
-                    size="small"
-                    v-permission="['permission:preview', permissions]"
-                    @click="emit('onPreview', row)"
-                  >
-                    查看
-                  </el-button>
-                  <template v-if="innerContainerTitle">
-                    <el-button
-                      size="small"
-                      v-permission="['permission:insertChildren', permissions]"
-                      @click="emit('onAdd', row)"
-                    >
-                      {{ innerContainerTitle }}
-                    </el-button>
-                    <el-divider direction="vertical" />
-                  </template>
-                  <el-button
-                    size="small"
-                    v-permission="['permission:edit', permissions]"
-                    @click="emit('onEdit', row)"
-                  >
-                    修改
-                  </el-button>
-                  <el-popconfirm
-                    title="删除后不可恢复，确定要继续吗？"
-                    confirm-button-text="删除"
-                    cancel-button-text="取消"
-                    width="260"
-                    @confirm="emit('onDelete', row)"
-                  >
-                    <template #reference>
-                      <el-button
-                        size="small"
-                        type="danger"
-                        v-permission="['permission:remove', permissions]"
-                      >
-                        删除
-                      </el-button>
-                    </template>
-                  </el-popconfirm>
-                </div>
+                <BusinessActions :row="row" :permissions="permissions" :inner-container-title="innerContainerTitle"
+                  @onPreview="emit('onPreview', $event)" @onAdd="emit('onAdd', $event)"
+                  @onEdit="emit('onEdit', $event)" @onDelete="emit('onDelete', $event)" />
               </template>
               <CommonFields v-else :column="column" :record="row" :fields="fields" />
             </template>
@@ -278,7 +245,7 @@
 </template>
 
 <script setup>
-import { computed, reactive, ref, watch } from "vue";
+import { computed, reactive, ref, watch, onBeforeUnmount } from "vue";
 import { ElNotification } from "element-plus";
 
 import { getCurrentAuthContext } from "@/service/parse-client";
@@ -291,10 +258,13 @@ import { lines } from "@/utils/lookup";
 import SearchTrail from "@/components/SearchTrail.vue";
 import CalendarFilter from "@/components/CalendarFilter.vue";
 import CommonExport from "./CommonExport.vue";
+import BusinessActions from "@/components/BusinessActions.vue";
+import RecordCards from "@/components/RecordCards.vue";
 import CommonFields from "./CommonFields.vue";
 
 const props = defineProps({
   business: Boolean,
+  cards: Object,
   restored: Object,
   density: { type: String, default: "small" },
   className: {
@@ -428,6 +398,17 @@ const selectoptions = reactive(Object.create(null));
 const exportMap = reactive({ show: false });
 const hasExportColumns = computed(() => getExportColumns(props.tableColumns, props.fields).length > 0);
 const { queryPermission, getFilterField } = Mixins();
+const screen = window.matchMedia("(max-width: 640px)");
+const narrow = ref(screen.matches);
+/** @param {MediaQueryListEvent} event 浏览器宽度阈值。 @returns {void} 仅切换已加载数据的表现形式。 */
+function resizeCards(event) { narrow.value = event.matches; }
+screen.addEventListener("change", resizeCards);
+/** 组件销毁时解除浏览器监听。 */
+onBeforeUnmount(() => screen.removeEventListener("change", resizeCards));
+const cardColumns = computed(() => props.tableColumns.filter((column) => column.key !== "operation"));
+const showCards = computed(() => props.business && !props.innerContainer && props.cards &&
+  !cardColumns.value.some((col) => props.fields[col.key]?.editComponent === "ElInputPassword") &&
+  (props.cards.mode === "cards" || (props.cards.mode === "narrow" && narrow.value)));
 const permissions = await queryPermission();
 /** 只读用户不占用空操作列。短列表可在手机上同时看到三个核心字段。 */
 const renderedColumns = computed(() => {
