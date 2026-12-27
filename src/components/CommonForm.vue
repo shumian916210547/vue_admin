@@ -44,6 +44,8 @@
           <span role="status">{{ type === "add" ? `本次已连续保存 ${completed} 条` : `已修改 ${localKeys.length} 项` }}</span>
           <el-button v-if="type === 'edit'" size="small" :disabled="busy" @click="checkLatest">核对最新版</el-button>
         </div>
+        <FormQuality v-if="allowed.length && !remote" :key="className + type" :table="className" :mode="type" :id="editState?.objectId"
+          :version="version" :fields="fields" :allowed="allowed" :draft="formState" :blocked="busy" @jump="jump" @choose="choose" />
         <details v-if="type === 'add' && allowed.length">
           <summary>复用字段 · 已选 {{ carry.length }} 项</summary>
           <p>选择下次连续录入要保留的值，或从本页一行带入。所属组织需重新选择。</p>
@@ -97,6 +99,7 @@
           :key="index"
           :label="fields[key].chineseName"
           :prop="key"
+          :data-form-key="key"
           :rules="fieldRules(fields[key], key)"
           :class="{
             'common-form-modal__rich-text-item': getEditComponent(fields[key]) === 'RichTextEditor',
@@ -240,6 +243,7 @@ import { deepClone, dataDefault } from "@/utils/utils";
 import { getElementIcon, normalizeEditComponent } from "@/utils/element";
 
 import RichTextEditor from "./RichTextEditor.vue";
+import FormQuality from "./FormQuality.vue";
 import Upload from "./Upload.vue";
 
 const emit = defineEmits(["update:modelValue", "onOk"]);
@@ -474,6 +478,21 @@ const localKeys = computed(() => changes.value.filter((item) => item.local).map(
 const unresolved = computed(() => changes.value.some((item) => item.conflict && !choices.value[item.key]));
 let generation = 0;
 let focusNext = false;
+
+/** @param {string} key 可见普通标量列。 @returns {void} 聚焦可编辑控件，忽略不可见和停用列。 */
+function jump(key) {
+  if (busy.value || !allowed.value.includes(key)) return;
+  const item = Array.from(formRef.value?.$el.querySelectorAll("[data-form-key]") || []).find(el => el.dataset.formKey === key);
+  item?.scrollIntoView({ block: "center" });
+  item?.querySelector("input:not([disabled]):not([type=hidden]), textarea:not([disabled])")?.focus();
+}
+/** @param {string} key 可填写的普通文本列。 @param {string} value 用户明确点击的枚举项。 @returns {void} 仅更新草稿。 */
+function choose(key, value) {
+  if (!busy.value && !remote.value && allowed.value.includes(key) && props.fields[key].type === "String") {
+    formState[key] = value;
+    jump(key);
+  }
+}
 
 /** @param {object} row 在当前查询中可见的业务行。 @returns {string} 只显示允许复用的名称或短标识。 */
 function sourceName(row) {
