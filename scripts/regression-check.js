@@ -285,3 +285,14 @@ async function main() {
 }
 
 main().catch((error) => { console.error(error); process.exitCode = 1; });
+
+const { captureView } = loadSource("service/views.js", { "@/service/api-client": {} });
+assert.deepEqual(captureView({
+  className: "Ignored", current: 7, total: 100, pageSize: 20,
+  where: { title: "已完成", count: [0, null], paid: false, blank: "", empty: [null, null] },
+  exact: { title: true, blank: true },
+}, ["count", "title"], "large"), {
+  where: { title: "已完成", count: [0, null], paid: false },
+  exact: { title: true }, columns: ["count", "title"], density: "large", pageSize: 20, sort: null,
+});
+console.log("PASS 个人视图保留零值、布尔及精确条件，排除空条件、页码和元数据");

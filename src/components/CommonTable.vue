@@ -143,7 +143,7 @@
         <el-table
           v-loading="tableLoading"
           class="common-table__data"
-          size="small"
+          :size="density"
           width="100%"
           :data="tableData"
           row-key="objectId"
@@ -255,7 +255,7 @@
 </template>
 
 <script setup>
-import { computed, reactive, ref } from "vue";
+import { computed, reactive, ref, watch } from "vue";
 import { ElNotification } from "element-plus";
 
 import { Mixins } from "@/mixins";
@@ -267,6 +267,8 @@ import CommonExport from "./CommonExport.vue";
 import CommonFields from "./CommonFields.vue";
 
 const props = defineProps({
+  restored: Object,
+  density: { type: String, default: "small" },
   className: {
     required: true,
     type: String,
@@ -325,6 +327,13 @@ const where = computed(() => props.queryVal);
 const form = ref();
 const exact = ref(Object.create(null));
 const order = ref("");
+/** @param {object|null} state 父级已查询成功的个人视图条件。 @returns {void} 仅恢复时同步，翻页不覆盖草稿。 */
+function syncControls(state) {
+  if (!state) return;
+  exact.value = { ...state.exact };
+  order.value = state.sort ? `${state.sort.field}:${state.sort.direction}` : "";
+}
+watch(() => props.restored, syncControls, { immediate: true });
 /** 仅提供表格中可见的标量列，实际类型和授权由 BFF 再验证。 */
 const sortColumns = computed(() => props.tableColumns.filter(({ key }) =>
   /^[A-Za-z][A-Za-z0-9_]*$/.test(key) &&

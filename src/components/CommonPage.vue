@@ -4,7 +4,9 @@
     :applied-query="appliedQuery"
     :className="className"
     :displayName="displayName"
-    :tableColumns="tableColumns"
+    :tableColumns="visibleColumns"
+    :density="appearance?.density"
+    :restored="restored"
     :tableData="tableData"
     :queryState="queryState"
     :innerContainer="innerContainer"
@@ -22,6 +24,11 @@
   >
     <template #top>
       <slot name="top"></slot>
+      <TableViews
+        v-if="personalViews && (workspace || viewError)" :class-name="className" :workspace="workspace" :error="viewError"
+        :columns="tableColumns" :layout="appearance" :query="appliedQuery" :busy="tableLoading"
+        @apply="restoreView" @reload="reloadViews" @update="workspace = $event" @layout="appearance = $event"
+      />
     </template>
     <template
       v-if="innerContainer"
@@ -58,7 +65,9 @@
 </template>
 
 <script setup>
-import { onBeforeUnmount, provide, reactive, ref } from "vue";
+import TableViews from "@/components/TableViews.vue";
+import { fetchViews } from "@/service/views";
+import { computed, onBeforeUnmount, provide, reactive, ref } from "vue";
 import { ElNotification } from "element-plus";
 import CommonTable from "@/components/CommonTable.vue";
 import CommonForm from "@/components/CommonForm.vue";
@@ -76,6 +85,7 @@ import { defaultFields } from "@/service/schema.service";
 import { Mixins } from "@/mixins";
 const emit = defineEmits(["add"]);
 const props = defineProps({
+  personalViews: Boolean,
   className: {
     required: true,
     type: String,
@@ -189,7 +199,7 @@ onBeforeUnmount(() => { loadVersion += 1; });
  * 按当前统一分页与筛选状态加载业务表数据。成功加载不再提示“数据获取成功”，避免翻页、筛选时
  * 反复弹出无操作价值的通知；异常由统一错误路径显示且保留已展示的数据。
  * @param {{pageNum: number, pageSize: number, where: Record<string, unknown>, className: string}} query 当前查询状态。
- * @returns {Promise<void>} 数据与总数更新完成，或错误通知显示后兑现。
+ * @returns {Promise<boolean|undefined>} 成功提交返回 true，失败或请求过期不返回值。
  */
 const loadData = async (query) => {
   const version = ++loadVersion;
@@ -210,6 +220,7 @@ const loadData = async (query) => {
     }
     appliedQuery.value = submitted;
     tableData.value = records;
+    return true;
   } catch (error) {
     if (version !== loadVersion) return;
     if (appliedQuery.value) {
@@ -352,12 +363,68 @@ const handleEdit = (arg) => {
   formModal.show = true;
 };
 
+/** 动态业务表私有视图，仅 Wrapper 开启。可见列只引用原有列对象，保留操作列与导出顺序。 */
+const workspace = ref(null);
+const viewError = ref("");
+const restored = ref(null);
+const appearance = ref(null);
+const visibleColumns = computed(() => {
+  if (!appearance.value) return tableColumns.value;
+  const ordered = appearance.value.columns.map((key) => tableColumns.value.find((column) => column.key === key));
+  return [...ordered.filter(Boolean), ...tableColumns.value.filter((column) => column.key === "operation")];
+});
+
+/**
+ * 读取个人配置，不影响业务查询的可用性。
+ * @returns {Promise<void>} 更新仅限本表的视图快照。失败时保留普通查询和手动重试。
+ */
+async function reloadViews() {
+  try {
+    workspace.value = await fetchViews(props.className);
+    viewError.value = "";
+  } catch {
+    workspace.value = null;
+    viewError.value = "个人视图暂不可用，仍可正常查询";
+  }
+}
+
+/**
+ * 仅当查询成功后把视图布局和条件同步到筛选面板。
+ * @param {object|null} item 已授权的个人视图，null 表示回到初始布局和空条件。
+ * @returns {Promise<void>} 从第一页重新请求 BFF，失败保留原布局与输入。
+ */
+async function restoreView(item) {
+  const view = item?.view;
+  const previous = deepClone(queryState);
+  const where = deepClone(view?.where || {});
+  Object.assign(queryState, {
+    where, sort: view?.sort || undefined, exact: view?.exact || {}, pageSize: view?.pageSize || 10,
+    pageNum: 1, current: 1,
+  });
+  const version = loadVersion + 1;
+  const loaded = await loadData(queryState);
+  if (version !== loadVersion) return;
+  if (!loaded) {
+    Object.assign(queryState, previous, { sort: previous.sort, exact: previous.exact });
+    return;
+  }
+  draft.value = deepClone(where);
+  restored.value = { sort: view?.sort, exact: view?.exact || {} };
+  appearance.value = view ? { columns: view.columns, density: view.density } : null;
+}
+
 try {
   await loadFields(queryState);
 } catch (error) {
   ElNotification.error({ title: "字段加载失败", message: error.message || "请刷新页面后重试。" });
 }
-await loadData(queryState);
+if (props.personalViews) {
+  await reloadViews();
+  const initial = workspace.value?.items.find((item) => item.id === workspace.value.defaultId);
+  if (initial?.view) await restoreView(initial);
+  if (initial?.stale) ElNotification.warning({ title: "默认视图已失效", message: "字段发生变化，请在个人视图中重新配置。" });
+}
+if (!appliedQuery.value) await loadData(queryState);
 
 /* 将组件内方法暴露出来，使其他组件可以访问 */
 defineExpose({ loadData, queryState, tableData });

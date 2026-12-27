@@ -1,0 +1,208 @@
+<template>
+  <section class="views" aria-label="个人业务视图">
+    <template v-if="workspace">
+      <el-button size="small" :disabled="busy" @click="open">个人视图（{{ workspace.items.length }}）</el-button>
+      <el-button v-for="item in shortcuts" :key="item.id" size="small" plain :disabled="busy" @click="use(item)">
+        {{ item.name }}{{ item.id === workspace.defaultId ? " · 默认" : "" }}
+      </el-button>
+      <el-button size="small" text :disabled="busy" @click="use(null)">恢复原表</el-button>
+    </template>
+    <template v-else>
+      <span role="status">{{ error }}</span>
+      <el-button size="small" @click="emit('reload')">重试加载视图</el-button>
+    </template>
+    <el-dialog v-model="opened" title="个人视图" class="views-dialog" width="min(600px, 94vw)" append-to-body destroy-on-close>
+      <section class="views__body" v-loading="saving">
+        <p class="views__hint">只保存最近一次查询成功的条件、排序和每页条数。未提交的输入不会保存。请勿在名称或筛选中填写敏感信息。</p>
+        <div class="views__name">
+          <el-input v-model="title" placeholder="视图名称，如待处理订单" maxlength="36" clearable @keyup.enter="create" />
+          <el-button type="primary" :disabled="!canSave || !title.trim()" @click="create">保存新视图</el-button>
+        </div>
+        <div class="views__name">
+          <strong>显示列与顺序</strong>
+          <el-radio-group v-model="density" size="small" aria-label="行间距">
+            <el-radio-button value="small">紧凑</el-radio-button>
+            <el-radio-button value="default">标准</el-radio-button>
+            <el-radio-button value="large">宽松</el-radio-button>
+          </el-radio-group>
+        </div>
+        <div class="views__columns">
+          <div v-for="(column, index) in draft" :key="column.key" class="views__row">
+            <el-checkbox v-model="column.visible">{{ column.title }}</el-checkbox>
+            <el-button text :aria-label="`上移${column.title}`" :disabled="!index" @click="move(index, -1)">上移</el-button>
+            <el-button text :aria-label="`下移${column.title}`" :disabled="index === draft.length - 1" @click="move(index, 1)">下移</el-button>
+          </div>
+        </div>
+        <p v-if="!canSave" role="alert">请先成功查询，至少保留一个显示列，并保留当前排序列。</p>
+        <div class="views__name">
+          <el-button size="small" :disabled="!canSave" @click="preview">仅应用布局</el-button>
+          <el-button size="small" @click="reset">重置布局草稿</el-button>
+        </div>
+        <div class="views__name">
+          <strong>我的视图 · {{ workspace?.items.length }}/15</strong>
+          <el-button size="small" @click="emit('reload')">刷新列表</el-button>
+        </div>
+        <p v-if="feedback" role="alert">{{ feedback }}</p>
+        <p v-if="!workspace?.items.length" class="views__hint">保存后可在其他设备打开，设为默认后下次会自动应用。</p>
+        <el-input v-if="workspace?.items.length > 3" v-model="keyword" placeholder="搜索视图名称" clearable />
+        <article v-for="item in filtered" :key="item.id" class="views__item">
+          <strong>{{ item.name }}{{ workspace.defaultId === item.id ? " · 默认" : "" }}</strong>
+          <p v-if="item.stale">字段已变更，请用当前查询覆盖或删除。</p>
+          <p v-else>{{ describe(item.view) }}</p>
+          <div class="views__actions">
+            <el-button size="small" type="primary" plain :disabled="item.stale || busy" @click="use(item)">应用</el-button>
+            <el-button size="small" :disabled="item.stale && item.id !== workspace.defaultId"
+              @click="save({ action: 'default', id: item.id === workspace.defaultId ? null : item.id })">
+              {{ item.id === workspace.defaultId ? "取消默认" : "设为默认" }}
+            </el-button>
+            <el-button size="small" @click="edit(item, 'rename')">改名</el-button>
+            <el-button size="small" :disabled="!canSave" @click="edit(item, 'replace')">覆盖</el-button>
+            <el-button size="small" type="danger" text @click="edit(item, 'delete')">删除</el-button>
+          </div>
+        </article>
+        <p v-if="keyword && !filtered.length">没有匹配的个人视图。</p>
+      </section>
+    </el-dialog>
+  </section>
+</template>
+
+<script setup>
+import { computed, ref } from "vue";
+import { ElMessageBox, ElMessage } from "element-plus";
+import { captureView, fetchViews } from "@/service/views";
+
+const props = defineProps({
+  className: { type: String, required: true },
+  columns: { type: Array, required: true },
+  query: Object,
+  layout: Object,
+  workspace: Object,
+  busy: Boolean,
+  error: String,
+});
+const emit = defineEmits(["apply", "update", "reload", "layout"]);
+const saving = ref(false);
+const opened = ref(false);
+const title = ref("");
+const draft = ref([]);
+const density = ref("small");
+const keyword = ref("");
+const feedback = ref("");
+const available = computed(() => props.columns.filter((column) => column.key !== "operation"));
+const selected = computed(() => draft.value.filter((column) => column.visible).map((column) => column.key));
+const canSave = computed(() => !props.busy && !!props.query && !!selected.value.length &&
+  (!props.query.sort || selected.value.includes(props.query.sort.field)));
+const filtered = computed(() => (props.workspace?.items || []).filter((item) => item.name.toLowerCase().includes(keyword.value.trim().toLowerCase())));
+const shortcuts = computed(() => (props.workspace?.items || []).filter((item) => !item.stale)
+  .sort((a, b) => Number(b.id === props.workspace.defaultId) - Number(a.id === props.workspace.defaultId)).slice(0, 3));
+
+/** @param {object} view 本人的有效配置。 @returns {string} 不显示筛选值的摘要，不修改查询。 */
+function describe(view) {
+  const label = available.value.find((column) => column.key === view.sort?.field)?.title;
+  return `${Object.keys(view.where).length} 项筛选 · ${view.columns.length} 列 · 每页 ${view.pageSize} 条` +
+    (label ? ` · ${label}${view.sort.direction === "asc" ? "升序" : "降序"}` : "");
+}
+
+/** @returns {void} 还原草稿为原表列顺序与间距，不修改已保存视图。 */
+function reset() {
+  density.value = "small";
+  draft.value = available.value.map(({ key, title }) => ({ key, title, visible: true }));
+}
+
+/** @returns {void} 复制当前已应用布局，打开本地草稿。 */
+function open() {
+  title.value = keyword.value = feedback.value = "";
+  reset();
+  if (props.layout) {
+    density.value = props.layout.density;
+    const keys = props.layout.columns;
+    for (const item of draft.value) item.visible = keys.includes(item.key);
+    draft.value.sort((a, b) => (a.visible ? keys.indexOf(a.key) : keys.length) - (b.visible ? keys.indexOf(b.key) : keys.length));
+  }
+  opened.value = true;
+}
+
+/** @param {number} index 当前列序号。 @param {number} step 方向，为 -1 或 1。 @returns {void} 调整草稿，支持键盘按钮。 */
+function move(index, step) {
+  const [column] = draft.value.splice(index, 1);
+  draft.value.splice(index + step, 0, column);
+}
+
+/** @returns {void} 临时应用列与间距。刷新后恢复，不改查询、不写服务端。 */
+function preview() {
+  emit("layout", { columns: selected.value, density: density.value });
+  opened.value = false;
+}
+
+/** @param {object|null} item 待恢复项或原表。 @returns {void} 交由父级重新授权查询并在成功后切换。 */
+function use(item) {
+  if (item?.stale || props.busy) return;
+  emit("apply", item);
+  opened.value = false;
+}
+
+/**
+ * @param {object} command 单次保存指令，不含账号或企业字段。
+ * @returns {Promise<boolean>} 有版本冲突时保留草稿并显示重试说明，成功更新列表。
+ */
+async function save(command) {
+  if (saving.value || !props.workspace) return false;
+  saving.value = true;
+  feedback.value = "";
+  try {
+    const next = await fetchViews(props.className, { ...command, revision: props.workspace.revision });
+    emit("update", next);
+    ElMessage.success("个人视图已更新");
+    return true;
+  } catch (error) {
+    feedback.value = error.message || "更新失败，请刷新列表后重试";
+    return false;
+  } finally {
+    saving.value = false;
+  }
+}
+
+/** @returns {Promise<void>} 使用已成功查询及草稿布局保存新视图，成功后可立即应用。 */
+async function create() {
+  if (!canSave.value || !title.value.trim()) return;
+  const view = captureView(props.query, selected.value, density.value);
+  if (await save({ action: "create", name: title.value, view })) title.value = keyword.value = "";
+}
+
+/**
+ * @param {object} item 本人视图。 @param {string} action 改名、覆盖或删除。
+ * @returns {Promise<void>} 中文确认后执行一次修改，取消时保持不变。
+ */
+async function edit(item, action) {
+  const command = { action, id: item.id };
+  try {
+    if (action === "rename") {
+      const result = await ElMessageBox.prompt("输入新名称", "修改视图名称", { inputValue: item.name, inputPattern: /\S/, inputErrorMessage: "名称不能为空" });
+      command.name = result.value;
+    } else {
+      const label = action === "delete" ? "删除" : "用当前查询和布局覆盖";
+      await ElMessageBox.confirm(`确认${label}“${item.name}”？`, "个人视图", { confirmButtonText: "确认", cancelButtonText: "取消" });
+      if (action === "replace") command.view = captureView(props.query, selected.value, density.value);
+    }
+  } catch { return; }
+  await save(command);
+}
+</script>
+
+<style scoped lang="scss">
+.views, .views__actions, .views__name, .views__row {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  :deep(.el-button + .el-button) { margin-left: 0; }
+}
+.views { margin-bottom: 10px; min-width: 0; }
+.views > :deep(.el-button) { max-width: 100%; }
+.views > :deep(.el-button > span) { overflow: hidden; text-overflow: ellipsis; }
+.views__body { display: grid; gap: 12px; max-height: 65dvh; overflow: auto; padding: 2px 6px; overflow-wrap: anywhere; }
+.views__name { justify-content: space-between; }
+.views__name :deep(.el-input) { flex: 1 1 170px; }
+.views__item, .views__columns { border: 1px solid var(--app-border-soft); padding: 12px; border-radius: var(--app-radius); }
+.views__columns { max-height: 180px; overflow: auto; }
+.views__row :deep(.el-checkbox) { flex: 1; min-width: 90px; white-space: normal; height: auto; }
+.views__hint, .views__item p { line-height: 1.6; color: var(--app-muted); margin: 4px 0 8px; }
+.views__body [role="alert"] { margin: 0; color: var(--el-color-danger); }
+</style>
