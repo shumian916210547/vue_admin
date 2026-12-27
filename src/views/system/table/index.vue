@@ -241,7 +241,7 @@ const fieldTypeLabel = (fieldType) => fieldTypeLabels[fieldType] || fieldType ||
 const getTableStatusMeta = (status) => tableStatusMeta[status] || tableStatusMeta.checking;
 
 /**
- * 检测单张数据表的真实运行状态；通过只取一条记录的查询验证类访问能力，空表也会成功返回。
+ * 检测单张数据表的真实运行状态；通过只取访问结论的查询验证类访问能力，空表也会成功返回。
  * @param {{className?: string, fields?: Array<Record<string, unknown>>, status?: string, statusMessage?: string}} record 当前数据表列表记录。
  * @param {number} requestId 本轮批量检测序号，用于忽略过期请求的回写。
  * @returns {Promise<void>} 状态与说明写回记录后兑现；异常会转换为“异常”状态而不阻断其他表检测。
@@ -256,7 +256,7 @@ const checkTableStatus = async (record, requestId) => {
       throw metadataError;
     }
     const query = new Parse.Query(record.className);
-    await query.first();
+    await query.probe();
     if (requestId !== statusRequestId) return;
     record.status = "normal";
     record.statusMessage = "真实数据类可访问，字段元数据完整。";

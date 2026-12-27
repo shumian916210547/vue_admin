@@ -302,7 +302,7 @@ class Query {
 
   /**
    * 读取当前授权范围的数据。旧服务未确认排序时显式报错，避免错误排序的导出。
-   * @param {{limit?:number,skip?:number}} [overrides] 可选的单次分页覆盖值。
+   * @param {{limit?:number,skip?:number,resultMode?:"rows"|"count"}} [overrides] 可选的单次分页覆盖值。
    * @returns {Promise<object>} BFF 数据与总数，网络、权限或排序不一致时拒绝。
    */
   async _execute(overrides = {}) {
@@ -317,6 +317,7 @@ class Query {
         select: this.selectedFields,
         descending: this.descendingField,
         sort: this.sort,
+        ...(overrides.resultMode ? { resultMode: overrides.resultMode } : {}),
         limit: overrides.limit ?? this.limitValue,
         skip: overrides.skip ?? this.skipValue,
       },
@@ -327,8 +328,22 @@ class Query {
     return response;
   }
 
+  /**
+   * @returns {Promise<void>} 检查当前账号能否查询该类。不读业务列，兼容旧服务的常规最小列回包。
+   * 只接受明确成功的探测或合法旧式列表响应。网络、权限和异常结构向上抛出。
+   */
+  async probe() {
+    const reply = await request({ method: "post", url: "/data/query", data: {
+      className: this.className, resultMode: "probe", select: ["objectId"], limit: 1,
+    } });
+    if (reply?.accessible === true || (reply?.accessible === undefined && Array.isArray(reply?.data) &&
+        reply.data.length <= 1 && Number.isInteger(reply.count) && reply.count >= 0)) return;
+    throw new Error("服务未能确认访问状态");
+  }
+
+  /** @returns {Promise<ParseObject[]>} 只读记录，不同时统计未使用的总数。 */
   async find() {
-    const result = await this._execute();
+    const result = await this._execute({ resultMode: "rows" });
     return result.data.map((record) => new ParseObject(this.className, record));
   }
 
@@ -345,12 +360,12 @@ class Query {
   }
 
   async first() {
-    const result = await this._execute({ limit: 1, skip: 0 });
+    const result = await this._execute({ resultMode: "rows", limit: 1, skip: 0 });
     return result.data[0] ? new ParseObject(this.className, result.data[0]) : undefined;
   }
 
   async count() {
-    const result = await this._execute({ limit: 1, skip: 0 });
+    const result = await this._execute({ resultMode: "count", limit: 1, skip: 0 });
     return result.count;
   }
 }
