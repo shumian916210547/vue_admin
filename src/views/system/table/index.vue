@@ -11,7 +11,7 @@
       </header>
       <SetupBar ref="guide" />
 
-      <el-form class="schema-page__filters" size="small" @submit.prevent>
+      <el-form class="schema-page__filters" size="small" @submit.prevent="getSchemaList(queryState)">
       <el-button size="small" type="primary" @click="(tableModal.show = true), (tableModal.type = 'add')"
         v-permission="['permission:insert', permissions]">新建</el-button>
 
@@ -23,17 +23,39 @@
           查询
         </el-button>
         <el-button size="small" @click="queryReset()" v-permission="['permission:reset', permissions]">重置</el-button>
-        <el-button size="small" :loading="statusChecking" @click="checkAllTableStatuses()">
+        <el-button size="small" :loading="statusChecking" :disabled="reading || !tableList.length" @click="checkAllTableStatuses()">
           检测状态
         </el-button>
       </div>
 
       </el-form>
+      <div v-if="listError" class="schema-controls" role="alert">
+        {{ listError }}
+        <el-button size="small" :disabled="reading" @click="getSchemaList(failedQuery)">重新读取清单</el-button>
+      </div>
+      <div v-if="tableList.length" class="schema-controls" aria-label="本次清单检测" role="region">
+        <span role="status">{{ statusChecking ? "检测中" : pendingRows.length ? "已停止" : "检测完成" }} · 已查 {{ completed }}/{{ tableList.length }} · 异常 {{ issues.length }}</span>
+        <el-button v-if="statusChecking" size="small" @click="stopChecks">停止检测</el-button>
+        <el-button v-if="!statusChecking && pendingRows.length" size="small" :disabled="reading" @click="checkAllTableStatuses(pendingRows)">继续未查</el-button>
+        <el-button v-if="issues.length" size="small" :disabled="statusChecking || reading" @click="checkAllTableStatuses(issues)">仅重检异常</el-button>
+        <el-checkbox v-model="issuesOnly" size="small">只看异常</el-checkbox>
+        <el-button v-if="issues.length" size="small" @click="details = true">查看原因</el-button>
+      </div>
+      <el-dialog v-model="details" title="清单检测结果" width="min(94vw, 540px)" append-to-body destroy-on-close>
+        <div class="schema-problems">
+          <p>仅检查当前清单的字段配置与访问状态。没有读取表内业务值。</p>
+          <p v-if="!issues.length" role="status">当前没有异常。</p>
+          <ul><li v-for="item in issues" :key="item.objectId">
+            <strong>{{ item.nickName || item.name }} · {{ item.name }}</strong>
+            <p>{{ item.statusMessage }}</p>
+          </li></ul>
+        </div>
+      </el-dialog>
     </div>
 
     <div class="list-page__middle schema-page__middle">
       <div class="schema-page__table-wrap">
-        <el-table size="small" width="100%" :data="tableList" class="schema-page__table" row-key="objectId" border>
+        <el-table size="small" width="100%" :data="issuesOnly ? issues : tableList" :empty-text="issuesOnly ? '当前没有异常，可取消只看异常' : reading ? '正在读取' : listError ? '请重新读取清单' : '未找到符合条件的数据表'" class="schema-page__table" row-key="objectId" border>
       <el-table-column type="expand" width="44">
         <template #default="{ row }">
           <el-table size="small" width="100%" class="schema-page__field-table" :data="row.fields" border>
@@ -160,7 +182,7 @@ import { columns, innerColumns } from "@/config/table.config";
 import { getAPI } from "@/service/functionToString";
 
 import Parse from "@/service/parse-client";
-import { reactive, ref } from "vue";
+import { computed, onBeforeUnmount, reactive, ref } from "vue";
 import store from "@/store";
 import { Mixins } from "@/mixins";
 import { ElNotification } from "element-plus";
@@ -200,12 +222,20 @@ const fieldModal = reactive({
   className: null,
 });
 
-const tableList = ref([...store.getters["GET_TABLES"]]);
+const tableList = ref([]);
+const issuesOnly = ref(false), details = ref(false);
+const issues = computed(() => tableList.value.filter(item => item.status === "error"));
+const pendingRows = computed(() => tableList.value.filter(item => item.status === "pending"));
+const completed = computed(() => tableList.value.filter(item => ["normal","error"].includes(item.status)).length);
+const reading = ref(false), listError = ref(""), failedQuery = ref({});
+let listVersion = 0, controller;
+onBeforeUnmount(() => { listVersion++; stopChecks(); });
 const statusChecking = ref(false);
 let statusRequestId = 0;
 
 /** 数据表运行状态与 Element Plus 标签类型的固定映射；绿色表示真实数据类可访问，红色表示检测失败。 */
 const tableStatusMeta = {
+  pending: { label: "未查", type: "info" },
   checking: { label: "检测中", type: "warning" },
   normal: { label: "正常", type: "success" },
   error: { label: "异常", type: "danger" },
@@ -256,7 +286,7 @@ const checkTableStatus = async (record, requestId) => {
       throw metadataError;
     }
     const query = new Parse.Query(record.className);
-    await query.probe();
+    await query.probe(controller.signal);
     if (requestId !== statusRequestId) return;
     record.status = "normal";
     record.statusMessage = "真实数据类可访问，字段元数据完整。";
@@ -264,31 +294,86 @@ const checkTableStatus = async (record, requestId) => {
     if (requestId !== statusRequestId) return;
     record.status = "error";
     record.statusMessage = error?.code === "SCHEMA_METADATA_INVALID"
-      ? error.message
-      : "真实数据类无法访问，请检查 Schema、当前权限或服务端状态。";
+      ? "字段配置缺失，请核对字段后重新读取清单。"
+      : [401,403].includes(error?.status) ? "无法取得查询权限，请核对登录状态与岗位。"
+      : error?.status === 404 ? "当前范围内无法访问该表，请核对表名和发布状态。"
+      : error?.status === 429 ? "请求过于频繁，请稍后仅重检异常。"
+      : "暂时无法确认访问状态，请检查网络与服务后重检。";
   }
 };
 
 /**
- * 并行检测当前列表中的全部数据表，并在检测期间锁定“检测状态”按钮避免重复触发。
- * @param {Array<Record<string, unknown>>} records 待检测的数据表记录；默认使用当前列表。
- * @returns {Promise<void>} 全部检测完成或请求被新一轮检测取代后兑现。
+ * @returns {void} 停止继续派发任务，放弃在途响应。已完成的结论不变，不能保证数据库立刻停止执行。
  */
-const checkAllTableStatuses = async (records = tableList.value) => {
-  const requestId = ++statusRequestId;
-  statusChecking.value = true;
-  await Promise.all((records || []).map((record) => checkTableStatus(record, requestId)));
-  if (requestId === statusRequestId) statusChecking.value = false;
-};
+function stopChecks() {
+  statusRequestId++;
+  controller?.abort();
+  statusChecking.value = false;
+  for (const record of tableList.value) {
+    if (record.status === "checking") {
+      record.status = "pending";
+      record.statusMessage = "本轮未完成，选择继续未查。";
+    }
+  }
+}
 
 /**
- * 获取数据表元数据列表、整理字段展示结构并自动执行运行状态检测。
- * @param {{name?: string}} query 表格名称筛选条件；为空时查询当前企业全部数据表。
- * @returns {Promise<void>} 列表、字段数量和状态标签更新完成后兑现。
+ * @param {object[]} records 当前清单、此前未查或异常的记录。启动时复制队列，避免反应式筛选改变顺序。
+ * @returns {Promise<void>} 至多三个并行检测。停止或换表后旧队列不再派发任务、改写新结论。
  */
-const getSchemaList = async (query) => {
-  const result = await loadSchemas(query);
-  if (!result) return;
+async function checkAllTableStatuses(records = tableList.value) {
+  const queue = [...records];
+  stopChecks();
+  if (!queue.length) return;
+  const requestId = statusRequestId;
+  controller = new AbortController();
+  statusChecking.value = true;
+  for (const item of queue) {
+    item.status = "pending";
+    item.statusMessage = "等待检测。";
+  }
+  let cursor = 0;
+  /** @returns {Promise<void>} 一次处理一个队列成员，单项失败继续后续检测。 */
+  async function consume() {
+    while (requestId === statusRequestId && cursor < queue.length) {
+      await checkTableStatus(queue[cursor++], requestId);
+    }
+  }
+  try {
+    await Promise.all(Array.from({length:Math.min(3,queue.length)}, consume));
+  } finally {
+    if (requestId === statusRequestId) {
+      statusChecking.value = false;
+      if (!issues.value.length) issuesOnly.value = false;
+    }
+  }
+}
+
+/**
+ * @param {{name?: string}} query 提交时的表名筛选，失败时按原条件重试。
+ * @returns {Promise<void>} 清单读取成功即返回，后台检测不占用建表提交。后发查询优先，失败清空旧权限数据。
+ */
+async function getSchemaList(query) {
+  const current = ++listVersion;
+  stopChecks();
+  reading.value = true;
+  listError.value = "";
+  details.value = issuesOnly.value = false;
+  const submitted = { name: query.name || "" };
+  let result;
+  try {
+    result = await loadSchemas(submitted);
+  } catch {
+    if (current !== listVersion) return;
+    tableList.value = [];
+    store.commit("SET_TABLES", []);
+    failedQuery.value = submitted;
+    listError.value = "清单暂不可用，请确认权限和网络后按原条件重试。";
+    return;
+  } finally {
+    if (current === listVersion) reading.value = false;
+  }
+  if (current !== listVersion) return;
   tableList.value = [
     ...result.map((item, index) => {
       const sourceFields = item.fields && typeof item.fields === "object" ? item.fields : {};
@@ -333,14 +418,9 @@ const getSchemaList = async (query) => {
     }
     return 0;
   });
-  await checkAllTableStatuses(tableList.value);
   store.commit("SET_TABLES", [...tableList.value]);
-  ElNotification.success({
-    title: sessionStorage.getItem("pageName"),
-    message: "数据获取成功",
-    duration: 0.5,
-  });
-};
+  void checkAllTableStatuses();
+}
 
 /**
  * 为新建数据表生成默认的 Wrapper 路由元数据。
@@ -545,6 +625,19 @@ await getSchemaList(queryState);
   flex-direction: column;
 }
 
+.schema-page__top { max-height: 54%; overflow: auto; flex: 0 0 auto; }
+.schema-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  margin-bottom: 8px;
+  color: var(--app-ink);
+  font-size: 13px;
+  :deep(.el-button), :deep(.el-checkbox) { margin: 0; }
+}
+.schema-problems { max-height: 55vh; overflow: auto; overflow-wrap: anywhere; line-height: 1.6; }
+.schema-problems ul { padding-left: 20px; }
 .schema-page__middle {
   display: flex;
   min-width: 0;

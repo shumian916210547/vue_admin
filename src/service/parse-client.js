@@ -329,11 +329,12 @@ class Query {
   }
 
   /**
+   * @param {AbortSignal} [signal] 页面切换或停止本轮检测时取消等待。
    * @returns {Promise<void>} 检查当前账号能否查询该类。不读业务列，兼容旧服务的常规最小列回包。
    * 只接受明确成功的探测或合法旧式列表响应。网络、权限和异常结构向上抛出。
    */
-  async probe() {
-    const reply = await request({ method: "post", url: "/data/query", data: {
+  async probe(signal) {
+    const reply = await request({ signal, method: "post", url: "/data/query", data: {
       className: this.className, resultMode: "probe", select: ["objectId"], limit: 1,
     } });
     if (reply?.accessible === true || (reply?.accessible === undefined && Array.isArray(reply?.data) &&
