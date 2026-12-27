@@ -54,6 +54,12 @@ async function verifyBuild() {
   const assets = await readdir("dist/assets");
   assert.ok(!assets.some((name) => name.endsWith(".map")));
   assert.ok(assets.some((name) => /^CameraPlayer-.*\.js$/.test(name)));
+  const players = assets.filter((name) => /^hls(?:\.light)?-[^/]+\.js$/.test(name));
+  assert.equal(players.length, 1, "直播应只构建一份独立播放器");
+  const bytes = (await readFile("dist/assets/" + players[0])).length;
+  assert(bytes > 0 && bytes < 500000, "直播播放器超出独立分块预算，请核查编解码需求和依赖构成");
+  assert(!html.includes(players[0]), "登录阶段不能预载播放器");
+  console.log("PASS 业务直播独立分块字节", bytes);
   console.log("PASS 生产构建先读取运行时配置，保留静态入口和独立视频包，不输出 source map");
 }
 
