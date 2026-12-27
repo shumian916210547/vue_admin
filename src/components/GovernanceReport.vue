@@ -5,23 +5,42 @@
     <section class="gov" :aria-busy="busy">
       <div class="gov__bar">
         <span v-if="report">检查于 {{ new Date(report.checkedAt).toLocaleString() }}</span>
-        <el-button size="small" :loading="busy" @click="load">重新检查</el-button>
+        <el-button size="small" :loading="busy" @click="load()">重新检查</el-button>
       </div>
       <p v-if="error" role="alert">{{ error }}</p>
       <template v-if="report">
-        <p>点击步骤进入管理页。数字为当前企业的配置数量，实际访问以服务端鉴权和组织范围为准。</p>
-        <div class="gov__steps">
-          <button v-for="step in steps" :key="step.area" type="button" @click="visit(step.area)">
-            {{ step.name }} <b>{{ report.coverage[step.key] || '待配置' }}</b>
-          </button>
+        <el-button size="small" text :aria-expanded="overview" @click="overview = !overview">{{ overview ? "收起" : "显示" }}配置概览</el-button>
+        <div v-show="overview">
+          <p>点击步骤进入管理页。数字为当前企业的配置数量，实际访问以服务端鉴权和组织范围为准。</p>
+          <div class="gov__steps">
+            <button v-for="step in steps" :key="step.area" type="button" @click="visit(step.area)">
+              {{ step.name }} <b>{{ report.coverage[step.key] || '待配置' }}</b>
+            </button>
+          </div>
+          <p>已分配查看权限的动态页 {{ report.coverage.assigned }} / {{ report.coverage.pages }}。
+            {{ hint }}</p>
         </div>
-        <p>已分配查看权限的动态页 {{ report.coverage.assigned }} / {{ report.coverage.pages }}。
-          {{ hint }}</p>
         <div class="gov__bar">
           <el-button v-for="tab in tabs" :key="tab.id" size="small" :aria-pressed="section === tab.id"
             :type="section === tab.id ? 'primary' : 'default'" @click="choose(tab.id)">{{ tab.title }} {{ tab.count }}</el-button>
         </div>
         <p>{{ info[section] }}</p>
+        <p v-if="index && !['changes', 'issues'].includes(section)">排除冻结普通成员 {{ report.continuity.frozen }} 人。序号仅用于本次区分同名配置。交接按动态页已选菜单和查看权限计算，不验证组织、登录或实际操作。</p>
+        <div v-if="index && ['pair', 'handover'].includes(section)" class="gov__bar">
+          <label>{{ section === "pair" ? "基准岗位" : "模拟暂离" }}
+            <select v-model="first" :aria-label="section === 'pair' ? '基准岗位' : '模拟暂离'">
+              <option :value="null">请选择</option>
+              <option v-for="(role,i) in index.roles" :key="i" :value="i" :disabled="section === 'handover' && !role.members">{{ role.label }} · {{ role.members }} 人</option>
+            </select>
+          </label>
+          <label v-if="section === 'pair'">对照岗位
+            <select v-model="second" aria-label="对照岗位">
+              <option :value="null">请选择</option>
+              <option v-for="(role,i) in index.roles" :key="i" :value="i" :disabled="i === first">{{ role.label }} · {{ role.members }} 人</option>
+            </select>
+          </label>
+        </div>
+        <p v-if="notice" role="status">{{ notice }}</p>
         <div class="gov__bar">
           <el-input v-model.trim="search" clearable maxlength="80" placeholder="搜索名称或说明" aria-label="搜索检查结果" />
           <el-select v-model="kind" :empty-values="[null, undefined]" aria-label="检查类别">
@@ -36,7 +55,9 @@
             <div><strong>{{ row.title }}</strong><p>{{ row.note }}</p></div>
             <el-button v-if="row.area" type="primary" link @click="visit(row.area)">前往{{ names[row.area] }}</el-button>
           </article>
-          <p v-if="!results.length">{{ section === 'changes' && !compared ? "重新检查后显示差异，关闭窗口将清除本次对比。" : "没有匹配项。可切换类别或清空关键词。" }}</p>
+          <p v-if="section === 'pair' && (first == null || second == null || first === second)">请选择两个不同岗位。</p>
+          <p v-else-if="section === 'handover' && first == null">请选择一个有启用成员的岗位。</p>
+          <p v-else-if="!results.length">{{ section === 'changes' && !compared ? "重新检查后显示差异，关闭窗口将清除本次对比。" : "没有匹配项。可切换类别或清空关键词。" }}</p>
         </div>
         <el-pagination v-if="results.length > 12" v-model:current-page="page" small layout="prev, pager, next" :pager-count="5" :page-size="12" :total="results.length" />
       </template>
@@ -47,6 +68,7 @@
 import { ref, computed, watch } from "vue";
 import { useRouter } from "vue-router";
 import { request } from "@/service/api-client";
+import { continuity, compare, handover } from "@/utils/continuity.mjs";
 import { CsvSheet } from "@/utils/csv";
 
 const router = useRouter();
@@ -54,6 +76,15 @@ const shown = ref(false);
 const report = ref(null);
 const busy = ref(false);
 const error = ref("");
+const notice = ref("");
+const overview = ref(true);
+const first = ref(null), second = ref(null);
+const index = computed(() => continuity(report.value));
+const extra = computed(() => {
+  if (!index.value) return {};
+  const { posts, coverage, twins } = index.value;
+  return { posts, coverage, twins, pair: compare(index.value, first.value, second.value), handover: handover(index.value, first.value) };
+});
 const kind = ref("");
 const search = ref("");
 const page = ref(1);
@@ -79,14 +110,26 @@ const tabs = computed(() => [
   { id: "matrix", title: "岗位授权", count: report.value.matrix.length },
   { id: "organizations", title: "组织覆盖", count: report.value.organizations.length },
   { id: "changes", title: "问题变化", count: changes.value.length },
+  ...Object.entries({ posts: "岗位职责", coverage: "页面覆盖", twins: "相同配置", pair: "岗位对照", handover: "交接试算" })
+    .filter(([id]) => extra.value[id]).map(([id, title]) => ({ id, title, count: extra.value[id].length })),
 ]);
 const info = {
+  posts: "各岗位的查看和写操作各覆盖多少个动态页。可筛出空岗、无查看配置和带删除的岗位。",
+  coverage: "按页面查阅普通岗位分工，核对唯一查询岗或仅有一个在用岗能执行的写操作。菜单不可见时配置未必可达。",
+  twins: "按动态页、勾选及四项权限逐项核对，排除没有关联的空白配置。相同结果不能直接作为合并或删岗依据。",
+  pair: "在两个岗位有关联的页面上对照配置，区分单侧配置和共有页差异。没有成员的岗位也可以比较。",
+  handover: "模拟一个岗位暂离后，各页还有哪些操作无人承接。仅作配置试算，不修改成员和权限。",
   issues: "优先处理阻塞项。此处只检查配置关系，不读取业务记录，也不会自动修复。",
   matrix: "仅列出与动态页有关联或授权的普通岗位。写权限为按钮配置，未选菜单时仍需核对历史授权。",
   organizations: "统计启用的普通成员。多组织分别去重，只计直接关联与显式范围，不展开下级或默认范围。",
   changes: "与本窗口上一次成功检查按名称、类别和说明对比。重命名或数量变化也会产生差异。",
 };
 const categories = {
+  posts: [["", "全部职责"], ["empty", "没有成员"], ["none", "无查看配置"], ["remove", "可删除"]],
+  coverage: [["", "全部页面"], ["none", "无在用岗"], ["single", "唯一查询岗"], ["critical", "写操作无备岗"], ["hidden", "菜单不可见"]],
+  twins: [["", "所有同组"]],
+  pair: [["", "全部对照"], ["diff", "有差异"], ["same", "相同"], ["left", "仅基准"], ["right", "仅对照"]],
+  handover: [["", "全部试算"], ["lost", "待交接"], ["ok", "仍有配置"], ["query", "缺少查看"], ["remove", "缺少删除"]],
   issues: [["", "全部问题"], ["block", "阻塞"], ["review", "待核对"], ...Object.entries(names)],
   matrix: [["", "全部授权"], ["readonly", "只读"], ["write", "可写"], ["remove", "包含删除"], ["noQuery", "无查看"]],
   organizations: [["", "全部组织"], ["empty", "没有成员"], ["scope", "无显式范围"]],
@@ -109,16 +152,24 @@ function describe(row) {
   const badge = row.change ? (row.change === "new" ? "新增" : "消失") : (row.level === "block" ? "阻塞" : "待核对");
   return { tags: [row.level, row.area, row.change], title: row.name, badge, note: row.reason, area: row.area, warning: row.level === "block" && row.change !== "gone" };
 }
-const results = computed(() => {
+const described = computed(() => {
+  if (extra.value[section.value]) return extra.value[section.value];
   const rows = section.value === "changes" ? changes.value : report.value?.[section.value] || [];
-  return rows.map(describe).filter((row) => (!kind.value || row.tags.includes(kind.value)) &&
-    (row.title + row.note).toLowerCase().includes(search.value.toLowerCase()));
+  return rows.map(describe);
 });
-watch([search, kind], () => { page.value = 1; });
+const results = computed(() => {
+  const term = search.value.toLowerCase();
+  return described.value.filter((row) => (!kind.value || row.tags.includes(kind.value)) &&
+    (row.title + " " + row.note).toLowerCase().includes(term));
+});
+watch([first, second, search, kind], () => { page.value = 1; });
 
 /** @param {string} id 固定标签。 @returns {void} 切换检查维度时清空旧条件，避免遮蔽结果。 */
 function choose(id) {
+  first.value = second.value = null;
+  notice.value = "";
   section.value = id;
+  overview.value = ["issues", "changes"].includes(id);
   search.value = "";
   kind.value = "";
   page.value = 1;
@@ -138,8 +189,9 @@ function difference(left, right, change) {
     return false;
   }).map((row) => ({ ...row, change }));
 }
-/** @returns {Promise<void>} 仅管理员手动读取当前企业的报告，关闭后忽略迟到响应，鉴权失败立即清空结果。 */
-async function load() {
+/** @param {boolean} [exporting=false] 是否进行下载前复核。 @returns {Promise<boolean|undefined>} 仅最新管理员快照未变化才允许下载。关闭时忽略迟到响应，鉴权失败立即清空。 */
+async function load(exporting = false) {
+  notice.value = "";
   const ticket = ++generation;
   busy.value = true;
   error.value = "";
@@ -147,19 +199,27 @@ async function load() {
     const next = await request({ url: "/governance/report" });
     if (ticket !== generation) return;
     if (!next?.coverage || ![next.matrix, next.organizations, next.issues].every(Array.isArray)) throw new Error();
+    if (exporting && report.value && signature(next) === signature(report.value)) {
+      report.value = next;
+      return true;
+    }
     if (report.value) {
       const before = report.value.issues;
       changes.value = [...difference(next.issues, before, "new"), ...difference(before, next.issues, "gone")];
       compared.value = true;
     }
     report.value = next;
+    first.value = second.value = null;
+    if (!next.continuity && !["issues","matrix","changes","organizations"].includes(section.value)) choose("issues");
+    if (exporting) notice.value = "检查结果已变化，未生成文件。请核对最新内容再导出。";
     page.value = 1;
-  } catch {
+  } catch (cause) {
     if (ticket === generation) {
+      first.value = second.value = null;
       report.value = null;
       changes.value = [];
       compared.value = false;
-      error.value = "无法生成完整报告，请核对管理员权限、配置规模及服务版本后重试。";
+      error.value = cause.status === 422 ? cause.message : "无法生成完整报告，请核对管理员权限、配置规模及服务版本后重试。";
     }
   } finally {
     if (ticket === generation) busy.value = false;
@@ -175,8 +235,18 @@ function visit(area) {
   shown.value = false;
   router.push("/system/" + area);
 }
-/** @returns {void} 按当前过滤范围下载所有匹配行，复用现有 CSV 公式防护，不附加成员信息。 */
-function download() {
+/** @param {object} data 同一企业的授权快照。 @returns {string} 忽略检查时间，核对结果及顺序，不写入缓存。 */
+function signature(data) {
+  return JSON.stringify([data.coverage, data.matrix, data.issues, data.organizations, data.continuity]);
+}
+/** @returns {Promise<void>} 重新校验权限、快照和选择后才按当前过滤范围下载所有匹配行，复用现有 CSV 公式防护，不附加成员信息。 */
+async function download() {
+  const selection = JSON.stringify([section.value, kind.value, search.value, first.value, second.value]);
+  if (busy.value || !results.value.length || !await load(true)) return;
+  if (selection !== JSON.stringify([section.value, kind.value, search.value, first.value, second.value])) {
+    notice.value = "筛选已变化，请重新导出。";
+    return;
+  }
   new CsvSheet(["检查时间", "标记", "配置项", "说明"], results.value.map((row) =>
     [report.value.checkedAt, row.badge, row.title, row.note])).download("企业配置-" + section.value + ".csv");
 }
@@ -189,6 +259,8 @@ function download() {
 .gov__steps button:hover, .gov__steps button:focus-visible { border-color: var(--el-color-primary); }
 .gov__steps b { color: var(--el-color-primary); font-size: 16px; }
 .gov__bar, article { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.gov__bar label { min-width: 0; max-width: 100%; flex: 1 1 230px; }
+.gov__bar select { display: block; box-sizing: border-box; width: 100%; padding: 8px; color: inherit; background: var(--app-surface); border: 1px solid var(--app-border-soft); border-radius: 6px; }
 .gov__bar :deep(.el-button) { margin: 0; }
 .gov__bar :deep(.el-input) { max-width: 240px; }
 .gov__bar :deep(.el-select) { width: 142px; }
