@@ -67,13 +67,45 @@ const dispatchAuthContextUpdate = () => {
   window.dispatchEvent(new CustomEvent("shumian-auth-context-updated"));
 };
 
+/**
+ * @param {object} context 登录、恢复或资料保存后的身份信息，兼容旧服务展开的岗位和企业。
+ * @returns {object} 仅保留本人显示字段和已验证岗位的路由指针。无持久化副作用。
+ */
+function compactContext(context) {
+  const allowed = ["objectId","username","name","email","nickname","avatar","systemOptions","createdAt","updatedAt"];
+  const user = Object.fromEntries(allowed.filter(key => Object.hasOwn(context.user,key)).map(key => [key,context.user[key]]));
+  const company = { objectId: context.company?.objectId, name: context.company?.name };
+  if (company.objectId) user.company = { __type: "Pointer", className: "Company", objectId: company.objectId };
+  let role = null;
+  if (context.role?.objectId) {
+    user.role = { __type: "Pointer", className: "Role", objectId: context.role.objectId };
+    const source = context.role.module;
+    role = { objectId:context.role.objectId, name:context.role.name, module: Array.isArray(source)
+      ? source.filter(item => typeof item?.objectId === "string")
+        .map(item => ({ __type:"Pointer", objectId:item.objectId, className:item.className })) : [] };
+  }
+  return { user, company, role, isAdmin: context.isAdmin === true, csrfToken: context.csrfToken, sessionExpiresAt: context.sessionExpiresAt };
+}
+
+/** @returns {void} 清除旧版持久化的冗余岗位副本，浏览器禁用本地存储时仍可正常使用会话。 */
+function clearLegacyRole() {
+  try { localStorage.removeItem("role"); } catch { /* 角色不再依赖此存储。 */ }
+}
+clearLegacyRole();
+const existing = readContext();
+if (existing?.user) {
+  try { sessionStorage.setItem(AUTH_CONTEXT_KEY, JSON.stringify(compactContext(existing))); }
+  catch { sessionStorage.removeItem(AUTH_CONTEXT_KEY); }
+}
+
+/** @param {object} context 后端返回的可信会话。 @returns {void} 写入最小标签页上下文，不保留整份岗位与管理员列表。 */
 const writeContext = (context) => {
   if (!context?.user) return;
-  sessionStorage.setItem(AUTH_CONTEXT_KEY, JSON.stringify(context));
+  sessionStorage.setItem(AUTH_CONTEXT_KEY, JSON.stringify(compactContext(context)));
   sessionStorage.setItem("companyId", context.company?.objectId || "");
   sessionStorage.setItem("systemTitle", context.company?.name || "");
   if (context.company?.name) document.title = context.company.name;
-  if (context.role) localStorage.setItem("role", JSON.stringify(context.role));
+  clearLegacyRole();
   setCsrfToken(context.csrfToken);
   dispatchAuthContextUpdate();
 };
@@ -95,7 +127,7 @@ const clearContext = () => {
   sessionStorage.removeItem(AUTH_CONTEXT_KEY);
   sessionStorage.removeItem("companyId");
   sessionStorage.removeItem("systemTitle");
-  localStorage.removeItem("role");
+  clearLegacyRole();
   clearCsrfToken();
   dispatchAuthContextUpdate();
 };
