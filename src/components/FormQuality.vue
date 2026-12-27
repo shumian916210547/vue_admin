@@ -11,14 +11,17 @@
         <span v-if="incomplete">部分规则涉及当前不可用的字段，本次无法完整自查。</span>
       </p>
       <div v-if="issues" role="status" class="form-check__result">
-        <strong>{{ issues.length ? "请核对 " + issues.length + " 个问题" : "本次未发现规则问题" }}</strong>
+        <strong>{{ issues.length ? "请核对 " + issues.length + " 个问题" : skipped ? "已检查的规则未发现问题" : "本次未发现规则问题" }}</strong>
+        <p v-if="hasDuplicateRule">查重仅限当前可见记录，不保证全库唯一。</p>
+        <p v-if="checks">已核查 {{ checks.length - skipped }} 项，未执行 {{ skipped }} 项。请在下方核对每条规则。</p>
         <div v-for="(item, i) in issues" :key="i">
           <button type="button" :disabled="blocked" @click="emit('jump',item.key)">定位{{ title(item.key) }}</button>
           {{ item.reason }}
         </div>
       </div>
       <ul v-if="!incomplete">
-        <li v-for="rule in plan.rules" :key="rule.kind + rule.key">
+        <li v-for="(rule, i) in plan.rules" :key="rule.kind + rule.key">
+          <strong v-if="checks">{{ labels[checks[i]] }} · </strong>
           {{ title(rule.key) }} · {{ names[rule.kind] || rule.kind }}
           <template v-if="rule.kind === 'oneOf'">
             <button v-for="value in options(rule)" :key="value" type="button" :disabled="loading || blocked"
@@ -46,13 +49,17 @@ const names = {
 const pairs = ["requiredWith", "exclusive", "different", "ceiling", "same", "either", "whenTrue", "pairUnique"];
 const plan = ref(null), issues = ref(null), loading = ref(false), error = ref("");
 const incomplete = computed(() => plan.value?.keys.some(key => !props.allowed.includes(key)));
+const checks = ref(null);
+const labels = { empty: "缺值未检查", inactive: "条件未触发", pass: "通过", issue: "需核对" };
+const hasDuplicateRule = computed(() => plan.value?.rules.some(rule => ["unique","pairUnique"].includes(rule.kind)));
+const skipped = computed(() => checks.value?.filter(state => state === "empty" || state === "inactive").length || 0);
 let generation = 0;
 /** @param {string} key 规则列名。 @returns {string} 当前 Schema 显示名。 */
 function title(key) { return props.fields[key]?.chineseName || key; }
 /** @param {object} rule 允许的枚举规则。 @returns {string[]} 去除重复的字面值。 */
 function options(rule) { return [...new Set(rule.value.split("|"))]; }
 /** @returns {void} 表单或原行版本变化时撤销旧读数，丢弃迟到的响应。 */
-function invalidate() { generation++; issues.value = null; loading.value = false; error.value = ""; }
+function invalidate() { generation++; issues.value = null; checks.value = null; loading.value = false; error.value = ""; }
 watch([() => props.draft, () => props.version, () => props.id, () => props.allowed], invalidate, { deep: true, flush: "sync" });
 onBeforeUnmount(invalidate);
 /** @param {Event} event 详情开关。 @returns {void} 关闭清除，展开仅获取所需列与规则。 */
@@ -89,7 +96,15 @@ async function read(load) {
     const result = await request({ method: "POST", url: "/intake", data });
     if (ticket !== generation) return;
     if (load && Array.isArray(result?.rules) && Array.isArray(result.keys)) plan.value = result;
-    else if (!load && Array.isArray(result?.issues)) issues.value = result.issues;
+    else if (!load && Array.isArray(result?.issues) && result.revision === plan.value?.revision) {
+      if (result.checks !== undefined) {
+        if (!Array.isArray(result.checks) || result.checks.length !== plan.value.rules.length ||
+            result.checks.some(state => typeof state !== "string" || !Object.hasOwn(labels,state)) ||
+            result.checks.filter(state => state === "issue").length !== result.issues.length) throw new Error("请重读录入规则");
+        checks.value = result.checks;
+      }
+      issues.value = result.issues;
+    }
     else throw new Error("请核对配套服务版本");
   } catch (err) {
     if (ticket !== generation) return;
@@ -103,6 +118,8 @@ async function read(load) {
 .form-check { overflow-wrap: anywhere; }
 .form-check summary { cursor: pointer; }
 .form-check button:not(.el-button) { cursor: pointer; padding: 4px; margin: 2px; background: var(--app-surface); color: var(--app-primary); border: 1px solid var(--app-border); border-radius: var(--app-radius-sm); }
+.form-check__result p { margin: 4px 0; line-height: 1.6; }
+.form-check li { margin-block: 5px; }
 .form-check ul { padding-inline-start: 18px; line-height: 1.65; }
 .form-check__result { padding: 6px; background: var(--app-surface); margin-top: 4px; }
 .form-check [role="alert"] { color: var(--el-color-danger); }
