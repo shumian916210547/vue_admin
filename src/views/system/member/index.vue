@@ -47,7 +47,7 @@
 
       <div class="member-page__filter-bar" role="search">
         <span class="member-page__filter-label">成员筛选</span>
-        <div class="member-page__filters">
+        <div class="member-page__filters" :inert="memberModal.visible || reviewOpen">
           <el-switch
             size="small"
             v-model="memberQuery.includeDescendants"
@@ -56,14 +56,21 @@
             :disabled="!selectedOrganizationId"
             @change="handleOrganizationScopeChange"
           />
+          <select v-model="draft.searchBy" aria-label="成员检索字段">
+            <option value="username">登录账号</option><option value="name">姓名</option>
+          </select>
+          <select v-model="draft.match" aria-label="匹配方式">
+            <option value="contains">包含</option><option value="exact">完全一致</option>
+          </select>
           <el-input
             size="small"
             v-auth="['permission:query', permissions]"
-            v-model="memberQuery.keyword"
+            v-model="draft.keyword"
+            maxlength="64"
             class="member-page__member-search"
             clearable
-            placeholder="按登录账号检索"
-            @keyup.enter="handleMemberSearch"
+            :placeholder="draft.searchBy === 'name' ? '按成员姓名检索' : '按登录账号检索'"
+            @keydown.enter="handleMemberSearch"
           >
             <template #append>
               <el-button size="small" aria-label="搜索成员" @click="handleMemberSearch">
@@ -71,6 +78,21 @@
               </el-button>
             </template>
           </el-input>
+          <select v-model="draft.state" aria-label="成员分类">
+            <option v-for="(label, id) in states" :key="id" :value="id">{{ label }}</option>
+          </select>
+          <select v-model="draft.roleId" aria-label="限定岗位">
+            <option value="">全部岗位</option>
+            <option v-for="role in roles" :key="role.objectId" :value="role.objectId">岗位 · {{ role.name }}</option>
+          </select>
+          <select v-model="draft.scopeId" aria-label="限定显式授权组织">
+            <option value="">全部授权范围</option>
+            <option v-for="org in organizations" :key="org.objectId" :value="org.objectId">{{ org.name }} · 直接授权</option>
+          </select>
+          <el-button type="primary" size="small" :disabled="memberLoading" @click="handleMemberSearch">应用筛选</el-button>
+          <el-button size="small" :disabled="!changed" @click="undoFilters">撤销输入</el-button>
+          <el-button size="small" @click="resetFilters">清除筛选</el-button>
+          <small v-if="changed" role="status">有未应用条件，切换组织、翻页或刷新仍用已应用筛选。</small>
         </div>
       </div>
     </div>
@@ -103,16 +125,30 @@
             <span class="management-page__card-title"><el-icon><UserFilled /></el-icon> 成员列表</span>
           </div>
         </template>
-        <p class="member-page__tip">当前筛选：{{ organizationFilterLabel }}。“关联组织”记录成员所属的多个组织；“组织数据权限”决定其可读取和操作的业务数据范围。</p>
+        <p class="member-page__tip" role="status">{{ organizationFilterLabel }} · {{ appliedLabel }} · {{ memberLoading || memberLoadError ? "结果未确认" : memberTotal + " 名" }}</p>
+        <p class="member-page__tip">按显式授权组织检索仅核对直接配置，不含上级授权的继承范围。成员复核窗口仅沿用左侧组织。</p>
         <el-alert
           v-if="memberLoadError"
           class="member-page__members-alert"
           type="error"
           show-icon
           :title="memberLoadError"
-        >已有列表内容已保留；可调整检索条件后重试。</el-alert>
+          :closable="false"
+        >旧行已撤下。<el-button size="small" @click="reloadMembers">重新读取成员</el-button></el-alert>
         <div class="member-page__table-wrap">
-          <el-table
+          <div v-if="compact" class="member-page__cards" aria-label="成员卡片">
+            <p v-if="memberLoading" role="status">正在读取成员</p>
+            <p v-else-if="!members.length && !memberLoadError" role="status">没有匹配的成员</p>
+            <article v-for="row in members" :key="row.objectId">
+              <strong>{{ row.name || "未填姓名" }} · {{ row.username }}</strong>
+              <p>{{ positionName(row.roleId) || "未设置岗位" }} · {{ row.organizationAdmin ? "子管理员" : "普通成员" }} · {{ row.isDelete ? "已停用" : "启用" }}</p>
+              <p>关联组织 · {{ organizationNames(row.organizationIds, row.organizationId) }}</p>
+              <p>数据范围 · {{ organizationNames(row.scopeIds) }}</p>
+              <el-button size="small" v-auth="['permission:edit', permissions]" @click="openMemberModal('edit', row.objectId)">编辑与授权</el-button>
+              <el-button v-if="guide?.active" size="small" :disabled="guide.busy" @click="guide.check(row)">访问诊断</el-button>
+            </article>
+          </div>
+          <el-table v-else
           size="small"
           class="member-page__table"
           width="100%"
@@ -174,7 +210,9 @@
         :page-size="memberQuery.pageSize"
         :page-sizes="[10, 20, 50, 100]"
         :total="memberTotal"
-        layout="total, sizes, prev, pager, next, jumper"
+        :layout="compact ? 'prev, pager, next' : 'total, sizes, prev, pager, next, jumper'"
+        :pager-count="5"
+        :disabled="memberLoading || !!memberLoadError"
         @size-change="handleMemberPageSizeChange"
         @current-change="handleMemberPageChange"
       />
@@ -294,7 +332,7 @@
 import SetupBar from "@/components/SetupBar.vue";
 const guide = ref(null);
 import { OfficeBuilding, Refresh, Search, UserFilled } from "@element-plus/icons-vue";
-import { computed, onMounted, reactive, ref } from "vue";
+import { computed, onMounted, onBeforeUnmount, reactive, ref } from "vue";
 
 import MemberReview from "@/components/MemberReview.vue";
 import { Mixins } from "@/mixins";
@@ -346,14 +384,40 @@ async function confirmChoice() {
     item.id === selected.id && item.name === selected.name && item.insert === selected.insert);
 }
 const memberModal = reactive({ visible: false, mode: "create", submitting: false });
+const smallScreen = window.matchMedia("(max-width: 768px)");
+const compact = ref(smallScreen.matches);
+/** @returns {void} 仅切换当前页呈现，不重新查询或丢失筛选。 */
+function adapt() { compact.value = smallScreen.matches; }
+onMounted(() => smallScreen.addEventListener("change", adapt));
+onBeforeUnmount(() => smallScreen.removeEventListener("change", adapt));
+const states = { all: "全部成员", enabled: "启用", disabled: "已停用", delegates: "子管理员", missingRole: "未设岗位" };
+const defaults = { keyword: "", searchBy: "username", match: "contains", roleId: "", scopeId: "", state: "all" };
+const draft = reactive({ ...defaults });
 const memberQuery = reactive({
-  keyword: "",
+  ...defaults,
   page: 1,
   pageSize: 10,
   organizationId: "",
   includeDescendants: true,
 });
 const selectedOrganizationId = ref("");
+const changed = computed(() => Object.keys(defaults).some(key => draft[key] !== memberQuery[key]));
+const appliedLabel = computed(() => [
+  states[memberQuery.state],
+  memberQuery.keyword && ((memberQuery.searchBy === "name" ? "姓名" : "账号") +
+    (memberQuery.match === "exact" ? "等于" : "包含") + "「" + memberQuery.keyword + "」"),
+  memberQuery.roleId && ("岗位 " + (positionName(memberQuery.roleId) || "待核实")),
+  memberQuery.scopeId && ("直接授权 " + organizationNames([memberQuery.scopeId])),
+].filter(Boolean).join(" · "));
+/** @returns {void} 仅将已应用条件还原到输入区。 */
+function undoFilters() {
+  for (const key of Object.keys(defaults)) draft[key] = memberQuery[key];
+}
+/** @returns {void} 在现有组织内清除条件，不扩大组织树选择。 */
+function resetFilters() {
+  Object.assign(draft, defaults);
+  void handleMemberSearch();
+}
 let memberRequestSequence = 0;
 const memberForm = reactive({
   objectId: "",
@@ -503,15 +567,22 @@ const reloadMembers = async () => {
   const requestSequence = ++memberRequestSequence;
   memberLoading.value = true;
   memberLoadError.value = "";
+  members.value = [];
   try {
-    const result = await getOrganizationMembers({ ...memberQuery });
+    const sent = { ...memberQuery };
+    const result = await getOrganizationMembers(sent);
     if (requestSequence !== memberRequestSequence) return;
+    const advanced = Object.keys(defaults).some(key => key !== "keyword" && sent[key] !== defaults[key]);
+    if (advanced && ["state", "match", "roleId", "scopeId", "searchBy"].some(key => sent[key] !== result?.applied?.[key])) {
+      throw new Error("当前服务未确认筛选条件，请清除筛选或升级配套服务。");
+    }
     members.value = Array.isArray(result?.members) ? result.members : [];
     memberTotal.value = Number(result?.count) || 0;
     memberQuery.page = Number(result?.page) || memberQuery.page;
     memberQuery.pageSize = Number(result?.pageSize) || memberQuery.pageSize;
   } catch (error) {
     if (requestSequence !== memberRequestSequence) return;
+    memberTotal.value = 0;
     memberLoadError.value = error?.message || "成员列表加载失败，请稍后重试。";
   } finally {
     if (requestSequence === memberRequestSequence) memberLoading.value = false;
@@ -627,9 +698,13 @@ const submitMember = async () => {
 
 /**
  * 处理成员搜索，关键词变化后回到第一页以避免页码超出新的检索结果范围。
+ * @param {Event} [event] 按键或点击。输入法组字不触发查询。
  * @returns {Promise<void>} 新检索条件下的成员列表加载完成后兑现。
  */
-const handleMemberSearch = async () => {
+const handleMemberSearch = async (event) => {
+  if (event?.isComposing || event?.keyCode === 229) return;
+  draft.keyword = draft.keyword.trim();
+  Object.assign(memberQuery, draft);
   memberQuery.page = 1;
   await reloadMembers();
 };
@@ -688,6 +763,7 @@ const handleMemberPageSizeChange = async (pageSize) => {
  * @returns {Promise<void>} 页码状态更新并加载对应成员页后兑现。
  */
 const handleMemberPageChange = async (page) => {
+  if (memberLoading.value || memberLoadError.value || Number(page) === memberQuery.page) return;
   memberQuery.page = Number(page) || 1;
   await reloadMembers();
 };
@@ -792,6 +868,16 @@ onMounted(() => {
 }
 
 .member-page__filters {
+  min-width: 0;
+  width: 100%;
+  select {
+    max-width: min(100%, 190px);
+    min-height: 32px;
+    border: 1px solid var(--app-border-soft);
+    color: var(--app-ink);
+    background: var(--app-surface);
+    border-radius: var(--app-radius-sm);
+  }
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -807,7 +893,7 @@ onMounted(() => {
 }
 
 .member-page__tip {
-  margin: 0;
+  overflow-wrap: anywhere;  margin: 0;
   color: var(--app-muted);
   font-size: 13px;
   line-height: 1.7;
@@ -891,6 +977,12 @@ onMounted(() => {
   .member-page__member-search {
     width: min(100%, 240px);
   }
+}
+.member-page__cards {
+  overflow-wrap: anywhere;
+  article { border-bottom: 1px solid var(--app-border-soft); padding: 12px 0; font-size: 13px; line-height: 1.6; }
+  p { margin: 4px 0; }
+  .el-button { min-height: 36px; }
 }
 .member-page__suggest {
   display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 8px; max-height: 150px; overflow: auto;
