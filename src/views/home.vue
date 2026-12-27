@@ -71,7 +71,7 @@
         <div>
           <span class="management-page__eyebrow">个人使用</span>
           <h2>登录统计</h2>
-          <p>仅展示当前账号的登录与活跃节奏，数据由服务端会话记录。</p>
+          <p>按 UTC 汇总当前企业内本人记录。活跃天数包含打开首页当天，最多 30 天。</p>
         </div>
         <span
           :class="[
@@ -115,9 +115,11 @@
           <p>{{ overviewError }}</p>
           <el-button size="small" @click="loadOverview">重试</el-button>
         </div>
+        <LoginDays v-else-if="overview.dailyActivity?.length === 30" :days="overview.dailyActivity" />
         <div v-else class="trend-chart" aria-label="登录记录日历">
           <el-calendar class="login-calendar">
             <template #date-cell="{ data }">
+              {{ data.day.slice(-2) }}
               <span
                 v-if="hasLoginOnDate(calendarDateKey(data.day))"
                 class="login-calendar__dot"
@@ -126,7 +128,7 @@
             </template>
           </el-calendar>
         </div>
-        <p class="dashboard-panel__caption">蓝色标点表示当天存在成功登录记录；日历数据由服务端按当前账号汇总，不包含其他成员的会话信息。</p>
+        <p v-if="overviewReady && !overview.dailyActivity" class="dashboard-panel__caption">兼容模式 · 圆点仅表示服务端报告的 UTC 登录日期，未标记的日期不能据此判断没有登录。</p>
       </article>
     </section>
 
@@ -208,6 +210,7 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref } from "vue
 
 import SystemHealthCard from "@/components/SystemHealthCard.vue";
 import { Mixins } from "@/mixins";
+import LoginDays from "@/components/LoginDays.vue";
 import { getDashboardOverview } from "@/service/dashboard.service";
 import AccessPanel from "@/components/AccessPanel.vue";
 import GovernanceReport from "@/components/GovernanceReport.vue";
@@ -473,6 +476,7 @@ const loginDaySet = computed(() => new Set(Array.isArray(overview.value.loginDay
  * @returns {string} YYYY-MM-DD 格式的日期键；无法解析时返回空字符串。
  */
 const calendarDateKey = (value) => {
+  if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
   if (typeof value?.format === "function") return value.format("YYYY-MM-DD");
   const date = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(date.getTime())) return "";
@@ -499,7 +503,7 @@ const statisticCards = computed(() => [
     label: "今日登录",
     value: overviewReady.value ? overview.value.loginToday : "--",
     unit: "次",
-    description: "成功建立的受保护会话",
+    description: "今日 UTC 成功登录记录",
     icon: SwitchButton,
     tone: "primary",
   },
@@ -508,7 +512,7 @@ const statisticCards = computed(() => [
     label: "连续活跃",
     value: overviewReady.value ? overview.value.consecutiveActiveDays : "--",
     unit: "天",
-    description: "包含当前已打开的工作日",
+    description: "截至本次查询的连续自然日",
     icon: TrendCharts,
     tone: "success",
   },
