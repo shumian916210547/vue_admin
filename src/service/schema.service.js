@@ -203,11 +203,8 @@ const GetSchemaList = async (query) => {
   if (sessionStorage.getItem("companyId"))
     Schema.equalTo("company", sessionStorage.getItem("companyId"));
   Schema.descending("createdAt");
-  return (
-    await Schema.find().catch((err) => {
-      handleParseError(err);
-    })
-  )?.map((item) => item.toJSON());
+  const rows = await Schema.find();
+  return rows.map((item) => item.toJSON());
 };
 
 /**
