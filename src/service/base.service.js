@@ -266,7 +266,11 @@ export const InsertRow = async ({ className, fields, params, inline }) => {
   }
   if (inline) {
     const saved = await table.save();
-    return { id: saved.id, version: saved.get("updatedAt") };
+    const version = saved.get("updatedAt");
+    if (typeof saved.id !== "string" || !saved.id || typeof version !== "string" || !Number.isFinite(Date.parse(version))) {
+      throw new Error("没有收到有效的保存回执");
+    }
+    return { id: saved.id, version };
   }
   return await Capture(table.save()).then((success) => {
     ElNotification.success({
@@ -380,4 +384,27 @@ export const intakeRequest = (query, action, payload = {}) => {
 export function readReport(query, input) {
   const filters = buildListQuery(query).filters.filter((item) => item.field !== "company");
   return request({ method: "post", url: "/data/analysis/report", data: { ...input, className: query.className, filters } });
+}
+
+/**
+ * @param {object} snapshot 原先应用的查询，包含企业兼容条件、排序、原始筛选和精确标志。
+ * @param {string} key 显式选择的可见文本检索列。 @param {string} value 初次提交值，不跟随之后的草稿改动。
+ * @param {AbortSignal} [signal] 关闭核对页时取消本次读取。
+ * @returns {Promise<object>} 原筛选交集中的行数和前五个时间。只读，不以匹配情况推断写入结果或全局唯一。
+ */
+export async function checkInsert(snapshot,key,value,signal) {
+  if (!snapshot?.className || snapshot.filterFilds?.[key]?.type !== "String" || typeof value !== "string" || !value.trim()) {
+    throw new Error("缺少已应用的查询配置");
+  }
+  const old = snapshot.where?.[key];
+  if (hasFilterValue(old) && !(Array.isArray(old) ? old.includes(value) :
+    typeof old === "string" && (snapshot.exact?.[key] ? value === old : value.includes(old)))) {
+    throw new Error("业务键不在原筛选中");
+  }
+  const table = buildListQuery({ ...snapshot, where:{...snapshot.where,[key]:value},exact:{...snapshot.exact,[key]:true} },{},false);
+  const {data,count} = await table.limit(5).select("updatedAt").findWithCount(signal);
+  if (!Number.isSafeInteger(count) || count < 0 || data.length !== Math.min(count,5)) throw new Error("列表已变化");
+  const times = data.map(row => row.get("updatedAt"));
+  if (times.some(stamp => typeof stamp !== "string" || !Number.isFinite(Date.parse(stamp)))) throw new Error("缺少时间");
+  return {count, times};
 }

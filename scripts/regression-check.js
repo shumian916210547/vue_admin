@@ -197,6 +197,14 @@ async function main() {
   assert.deepEqual(requests.at(-1).data.attributes, { owner: null });
   console.log("PASS 未修改日期仍按 Date 保存，清空 Pointer 写 null，编辑只提交表单字段");
 
+  await assert.rejects(service.InsertRow({ inline:true, className:"RegressionRecord", fields:{}, params:{} }), /有效的保存回执/);
+  const beforeCheck = requests.length;
+  const insertLookup = { className:"RegressionRecord", filterFilds:{name:{type:"String"}}, exact:{name:true} };
+  for (const old of ["其他", ["其他"]]) {
+    await assert.rejects(service.checkInsert({...insertLookup,where:{name:old}}, "name", "当前"), /不在原筛选/);
+  }
+  assert.equal(requests.length,beforeCheck);
+  console.log("PASS 缺少保存版本不确认新增，冲突的精确或清单条件未发查询");
   const { transfer, differences } = loadSource("service/entry.js", {});
   const scalar = { isTable: true, type: "String", editComponent: "ElInput" };
   const fields = {
