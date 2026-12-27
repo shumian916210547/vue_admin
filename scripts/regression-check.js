@@ -353,3 +353,18 @@ assert.equal(desk.taskList(agenda, "2026-12-26", "late").length, 0);
 assert.equal(desk.taskList(agenda, "2026-12-27", "late").length, 2);
 assert.equal(agenda[0].title, "A");
 console.log("PASS 工作台隐藏菜单、错误路径、撤权、日期边界与优先级排序");
+
+const drafts = loadSource("utils/schemaDraft.js", {});
+const parsed = drafts.parseColumns("stock\t库存\t数字\nenabled\t启用\t是非");
+assert.deepEqual(drafts.toDefinitions(parsed).map((item) => item.fieldOption.editComponent), ["ElInputNumber", "ElSwitch"]);
+assert.throws(() => drafts.parseColumns("sku\t名称\t文本\nwrong"));
+assert.throws(() => drafts.toDefinitions([drafts.draftField("organization", "所属组织")]));
+assert.throws(() => drafts.readBlueprint('{"format":"admin-fields-v1","fields":[{"type":"__proto__"}]}'));
+const safeDraft = drafts.readBlueprint(JSON.stringify({ format: "admin-fields-v1", fields: [{ ...parsed[0], editComponent: "ignored", companyId: "ignored" }] }));
+assert.deepEqual(safeDraft, parsed.slice(0, 1));
+assert.deepEqual(drafts.cloneColumns([
+  { formState: { fieldName: "objectId", fieldType: "String" }, optionState: {} },
+  { formState: { fieldName: "manager", fieldType: "Pointer" }, optionState: {} },
+  { formState: { fieldName: "stock", fieldType: "Number" }, optionState: { chineseName: "库存", isTable: true, isFilter: true, defaultValue: 5 } },
+]), parsed.slice(0, 1));
+console.log("PASS 表格草稿类型、禁止保留键、排除关联和默认值、不导入任意组件");

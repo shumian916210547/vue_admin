@@ -1,3 +1,4 @@
+import { toDefinitions } from "@/utils/schemaDraft";
 import { Capture, handleParseError } from "@/service/service.config";
 import { ElNotification } from "element-plus";
 import Parse from "@/service/parse-client";
@@ -128,16 +129,18 @@ export const loadSchemas = async (query) => {
 
 /**
  * 创建业务数据表及其 Schema 元数据；启用组织范围时同时创建不可改名的 organization Pointer 字段。
- * @param {{className: string, nickName: string, organizationScoped?: boolean}} input 数据表表单数据；organizationScoped 为 true 时按组织树隔离业务数据。
+ * @param {{className: string, nickName: string, organizationScoped?: boolean,fields?: object[]}} input 数据表表单数据；organizationScoped 为 true 时按组织树隔离业务数据。
  * @returns {Promise<import("@/service/parse-client").ParseObject>} 已创建的 Schema 元数据对象，供调用方生成默认路由。
  * @throws {Error} 表名无效、组织基础设施未就绪或任一受控 Schema 请求失败时向页面抛出异常。
  */
-export const createSchema = async ({ className, nickName, organizationScoped = false }) => {
+export const createSchema = async ({ className, nickName, organizationScoped = false, fields = [] }) => {
+  const definitions = toDefinitions(fields);
   const table = new Parse.Schema(className);
   table.addPointer("company", "Company");
   if (organizationScoped) table.addPointer("organization", "Organization");
+  for (const { fieldName, type } of definitions) table.addField(fieldName, type);
   await Capture(table.save());
-  return await InsertSchema(className, nickName, organizationScoped);
+  return await InsertSchema(className, nickName, organizationScoped, definitions);
 };
 
 /* 新增字段 */
@@ -212,17 +215,18 @@ const GetSchemaList = async (query) => {
  * @param {string} className 已成功创建的 Parse 业务表名。
  * @param {string} nickName 管理端显示的中文表名。
  * @param {boolean} organizationScoped 是否写入组织归属字段元数据。
+ * @param {object[]} definitions 已检查的业务标量列，与物理表一并声明。
  * @returns {Promise<import("@/service/parse-client").ParseObject>} 已保存的 Schema 元数据记录。
  * @throws {Error} 元数据写入失败时抛出；调用方可保留表单并提示管理员处理。
  */
-const InsertSchema = async (className, nickName, organizationScoped) => {
+const InsertSchema = async (className, nickName, organizationScoped, definitions) => {
   const Schema = Parse.Object.extend("Schema");
   const schema = new Schema();
   schema.set("name", className);
   schema.set("nickName", nickName);
   // PostgreSQL 中 fields 是整个对象。并发读取空快照再分别覆盖会随机丢掉所属组织等字段。
   const initialFields = organizationScoped ? [...defaultFields, organizationScopeField] : defaultFields;
-  const fields = Object.fromEntries(initialFields.map(({ fieldName, type, fieldOption }) => [
+  const fields = Object.fromEntries([...initialFields, ...definitions].map(({ fieldName, type, fieldOption }) => [
     fieldName, { type, ...fieldOption },
   ]));
   schema.set("fields", fields);

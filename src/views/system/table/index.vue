@@ -124,7 +124,7 @@
       :type="fieldModal.type"></IndexField>
 
     <!-- 更新表格，新增表格 -->
-    <InsertTable v-if="tableModal.show" v-model="tableModal.show" @onSubmit="handleInsertTable">
+    <InsertTable :tables="tableList" :saving="creating" v-if="tableModal.show" v-model="tableModal.show" @onSubmit="handleInsertTable">
     </InsertTable>
 
     <el-dialog v-model="apiModalVisible" title="接口详情" width="500">
@@ -184,6 +184,7 @@ const queryState = reactive({
   name: "",
 });
 
+const creating = ref(false);
 const tableModal = reactive({
   show: false,
   type: "add",
@@ -374,23 +375,30 @@ const insertRoute = async ({
  * 创建数据表，并在用户选择“生成页面”时同步写入其默认 Route 元数据。
  * @param {Record<string, unknown> | undefined} arg 建表表单数据；缺失时不执行任何写操作。
  * @returns {Promise<void>} 表结构及可选路由均写入完成、列表刷新完成后兑现。
- * @throws {Error} 建表或写入默认路由失败时保留弹窗状态并向调用方抛出异常。
+ * 建表故障保留草稿，路由故障提示核对，均不自动删除物理表。
  */
 const handleInsertTable = async (arg) => {
-  if (!arg) return;
-  const result = await createSchema(arg);
-  if (arg.generate && result) {
-    await insertRoute({
-      menu: true,
-      name: arg.nickName,
-      path: arg.className,
-      company: result.get("company").id,
-      targetClass: arg.className,
-      pageComponent: "/Wrapper",
-    });
+  if (!arg || creating.value) return;
+  creating.value = true;
+  try {
+    const result = await createSchema(arg);
+    if (arg.generate && result) {
+      try {
+        await insertRoute({
+          menu: true, name: arg.nickName, path: arg.className, company: result.get("company").id,
+          targetClass: arg.className, pageComponent: "/Wrapper",
+        });
+      } catch {
+        ElNotification.warning({ title: "表已建立，路由未确认", message: "请在模块管理核对已有路由，缺失时补建。请勿重复建表。" });
+      }
+    }
+    tableModal.show = false;
+    await getSchemaList(queryState);
+  } catch {
+    ElNotification.error({ title: "未能确认建表结果", message: "请核对表格状态和字段后再操作，系统不会自动删除数据表。" });
+  } finally {
+    creating.value = false;
   }
-  tableModal.show = false;
-  await getSchemaList(queryState);
 };
 
 /**
