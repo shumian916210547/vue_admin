@@ -212,6 +212,12 @@ async function main() {
   assert(!typed.includes("excluded") && !typed.includes("abc"));
   assert(handover.artifact(sourceOut, columnsOut, info, "csv").content.includes("'+盘点"));
   assert.throws(() => handover.artifact(sourceOut, [{ key: "other" }], info, "json"));
+  assert.throws(() => handover.artifact(sourceOut, [{ key: "stock", title: "=量" }, { key: "valid", title: "'=量" }], info, "csv"), /转义后的标题重复/);
+  assert.doesNotThrow(() => handover.inspectDelivery(sourceOut, columnsOut, info, "json", ["stock", "valid"], ["code"]));
+  assert.throws(() => handover.inspectDelivery([...sourceOut, { code: "其他尾号1234" }], columnsOut, info, "json", [], ["code"]), /标识重复/);
+  assert.throws(() => handover.inspectDelivery([{ code: "   " }], columnsOut, info, "csv", ["code"], []), /第 1 行缺少/);
+  assert.throws(() => handover.inspectDelivery([{ code: "=x" }, { code: "'=x" }], outputCols, info, "csv", [], ["code"]), /标识重复/);
+  console.log("PASS 输出标识按遮盖、转义后的值判重，必填不误杀零和否，标题转义后冲突阻断");
   const versionCalls = [];
   const { verifyOutput } = loadSource("service/export-review.js", {
     "@/service/api-client": { request: async ({ data }) => {

@@ -3,7 +3,7 @@
  * @param {unknown} value 单元格原始值；空值使用空字符串。
  * @returns {string} 已转义引号并包裹双引号的 CSV 单元格。
  */
-const escapeCell = (value) => {
+export const escapeCell = (value) => {
   let text = String(value ?? "");
   // 表格软件可能忽略前导空白、控制字符或将全角操作符转换为 ASCII。
   if (/^[\s\u0000-\u001F\u007F-\u009F]*[=+\-@＝＋－＠]/u.test(text) || /^[\t\r\n]/.test(text)) {

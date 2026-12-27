@@ -40,12 +40,19 @@
           <label><input v-model="keys" type="checkbox" :disabled="exporting" />用字段标识作标题</label>
         </div>
         <p>JSON 仅适用基础标量。遮盖后保留末四位，短值全部遮盖。搜索或更换字段将清空行选择。</p>
+        <ExportPresets v-if="visible" :key="className" :choices="exportColumns" :fields="fields" :table="className"
+          :definition="definition" :blocked="exporting || loading || loadFailed" @apply="applyPreset" />
+        <p>可指定必填列，或选至多三列组合成非空唯一标识。按遮盖与转义后的结果核对。勾选「仅看已选」查看校验行号。</p>
         <div class="dispatch__fields">
           <div v-for="item in selectedColumns" :key="item.key" class="dispatch__row">
             <span>{{ item.key }}</span>
+            <button type="button" :aria-label="'前移' + item.key" :disabled="exporting || selectedColumns[0] === item" @click="move(item.key, -1)">前移</button>
+            <button type="button" :aria-label="'后移' + item.key" :disabled="exporting || selectedColumns.at(-1) === item" @click="move(item.key, 1)">后移</button>
             <el-input :model-value="aliases[item.key] ?? item.title" :aria-label="item.key + '输出标题'"
               :disabled="keys || exporting" maxlength="80" @update:model-value="aliases[item.key] = $event" />
             <label><input v-model="masked" :disabled="exporting" type="checkbox" :value="item.key" :aria-label="'遮盖' + item.key" />遮盖</label>
+            <label><input v-model="required" :disabled="exporting" type="checkbox" :value="item.key" :aria-label="'必填' + item.key" />必填</label>
+            <label><input v-model="identity" :disabled="exporting || (identity.length >= 3 && !identity.includes(item.key))" type="checkbox" :value="item.key" :aria-label="'标识' + item.key" />标识</label>
           </div>
         </div>
       </details>
@@ -83,7 +90,7 @@
           :label="keys ? column.key : aliases[column.key] ?? column.title"
           :width="column.width"
           :min-width="column.minWidth || 140"
-          :fixed="column.fixed"
+          :fixed="business && order.length ? false : column.fixed"
           :class-name="column.className"
         >
           <template #default="{ row }">
@@ -108,10 +115,11 @@ import { computed, onBeforeUnmount, ref, watch } from "vue";
 
 import { findAll, findMatching } from "@/service/base.service";
 import { data_dict } from "@/utils/dataDict";
-import { artifact, conceal, deliver, headings } from "@/utils/handover";
+import { artifact, conceal, deliver, headings, inspectDelivery } from "@/utils/handover";
 import { verifyOutput } from "@/service/export-review";
 import { getExportColumns, selectExportColumns, loadExportRows } from "@/utils/exportColumns";
 
+import ExportPresets from "./ExportPresets.vue";
 import CommonFields from "./CommonFields.vue";
 
 const emit = defineEmits(["update:modelValue"]);
@@ -194,6 +202,7 @@ function toggle(rows, include) {
     if (include) next.add(row.objectId);
     else next.delete(row.objectId);
   }
+  feedback.value = "";
   chosen.value = next;
 }
 /** @returns {void} 跨所有预览段选择当前完整匹配集。 */
@@ -203,7 +212,49 @@ const tableHeight = Math.max(240, Math.min(window.innerHeight * 0.65, 680));
 const exportColumns = computed(() => getExportColumns(props.tableColumns, props.fields).filter(({ key }) =>
   !props.business || (!["company", "ACL", "password", "sessionToken", "authData"].includes(key) &&
     props.fields[key]?.editComponent !== "ElInputPassword")));
-const selectedColumns = computed(() => selectExportColumns(exportColumns.value, selectedColumnKeys.value));
+const required = ref([]), identity = ref([]), order = ref([]);
+const selectedColumns = computed(() => {
+  const current = selectExportColumns(exportColumns.value, selectedColumnKeys.value);
+  if (!order.value.length) return current;
+  const positions = new Map(order.value.map((key, index) => [key, index]));
+  return current.sort((a, b) => (positions.get(a.key) ?? Infinity) - (positions.get(b.key) ?? Infinity));
+});
+/** @param {string} key 已勾选列。 @param {number} step 调整一个位置。 @returns {void} 改变交接与预览顺序，不改变业务视图。 */
+function move(key, step) {
+  const list = selectedColumns.value.map(item => item.key);
+  const i = list.indexOf(key);
+  if (i === -1 || !list[i + step] || exporting.value) return;
+  [list[i], list[i + step]] = [list[i + step], list[i]];
+  order.value = list;
+}
+/** @returns {object} 只提取有序列的可复用配置，不包含记录或检索词。无效标题抛出可读提示。 */
+function definition() {
+  return { format: format.value, columns: headings(selectedColumns.value, options.value).map(col => ({
+    ...col, type: props.fields[col.key].type, required: required.value.includes(col.key), identity: identity.value.includes(col.key),
+  })) };
+}
+/** @param {object} item 本表当前可见的完整方案。 @returns {void} 替换列设置，明确清空原记录和搜索选择。 */
+function applyPreset(item) {
+  if (exporting.value || !visible.value) return;
+  clearRows();
+  term.value = "";
+  keys.value = false;
+  format.value = item.format;
+  order.value = item.columns.map(col => col.key);
+  selectedColumnKeys.value = [...order.value];
+  aliases.value = Object.assign(Object.create(null), Object.fromEntries(item.columns.map(col => [col.key, col.title])));
+  masked.value = item.columns.filter(col => col.mask).map(col => col.key);
+  required.value = item.columns.filter(col => col.required).map(col => col.key);
+  identity.value = item.columns.filter(col => col.identity).map(col => col.key);
+}
+/** @param {string[]} keys 当前勾选。取消列时清除其校验，避免留下看不见的条件。 */
+watch(selectedColumnKeys, (keys) => {
+  required.value = required.value.filter(key => keys.includes(key));
+  identity.value = identity.value.filter(key => keys.includes(key));
+}, { deep: true });
+watch([required, identity, order, masked, aliases, format, keys], () => {
+  if (!loadFailed.value) feedback.value = "";
+}, { deep: true });
 const allColumnsSelected = computed(() => exportColumns.value.length > 0 && selectedColumns.value.length === exportColumns.value.length);
 
 /**
@@ -284,6 +335,7 @@ const handleOk = async () => {
   try {
     const rows = selectedRows.value;
     const columns = props.business ? headings(selectedColumns.value, options.value) : selectedColumns.value;
+    if (props.business) inspectDelivery(rows, columns, props.fields, format.value, required.value, identity.value);
     if (props.business && !await verifyOutput(props.className, rows, columns, current)) return;
     if (!current()) return;
     deliver(props.className, artifact(rows, columns, props.fields, format.value));
@@ -314,6 +366,9 @@ watch(
       exportScope.value = "page";
       format.value = "csv";
       keys.value = false;
+      required.value = [];
+      identity.value = [];
+      order.value = [];
       masked.value = [];
       aliases.value = Object.create(null);
       selectedColumnKeys.value = exportColumns.value.map((column) => column.key);
@@ -347,6 +402,8 @@ onBeforeUnmount(() => { loadVersion += 1; });
 </script>
 
 <style lang="scss" scoped>
+.dispatch__row button:not(.el-button) { font: inherit; padding: 4px; background: var(--app-surface); color: var(--app-ink); border: 1px solid var(--app-border); }
+.dispatch__row button:disabled { opacity: 0.55; }
 .common-export__controls {
   display: flex;
   flex-wrap: wrap;
