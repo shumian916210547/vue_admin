@@ -1,4 +1,5 @@
-import { createRouter, createWebHistory } from "vue-router";
+import { createRouter, createWebHistory, START_LOCATION } from "vue-router";
+import { rememberEntry } from "@/utils/entry-route.mjs";
 import { loadRoutes, resetDynamicRoutes } from "./dynamicRoute";
 import { routes } from "./staticRoute";
 import Parse, { clearCurrentAuthContext, getCurrentAuthContext } from "@/service/parse-client";
@@ -93,14 +94,16 @@ const canEnterManagedRoute = (route) => {
 /**
  * 认证与动态路由守卫。会话恢复、路由装配或权限元数据异常时均回退到登录页，避免无匹配路由造成白屏。
  * @param {import("vue-router").RouteLocationNormalized} to 即将进入的标准化路由。
+ * @param {import("vue-router").RouteLocationNormalized} from 上一个页面，仅记录初次打开的站内入口。
  * @returns {Promise<true | import("vue-router").RouteLocationRaw>} 允许导航或返回替代路由。
  */
-router.beforeEach(async (to) => {
+router.beforeEach(async (to, from) => {
   if (isSkip(to)) return true;
 
   if (!Parse.User.current()) await Parse.User.restore();
 
   if (!Parse.User.current()) {
+    if (from === START_LOCATION && to.path !== "/login") rememberEntry(to.path);
     shouldRecheckResolvedRoute = true;
     resetDynamicRoutes();
     clearProtectedNavigationState();
