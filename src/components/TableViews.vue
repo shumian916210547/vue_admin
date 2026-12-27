@@ -27,11 +27,20 @@
             <el-radio-button value="large">宽松</el-radio-button>
           </el-radio-group>
         </div>
+        <div class="views__name">
+          <el-input size="small" v-model="columnSearch" placeholder="查找字段名或标识" clearable />
+          <span role="status">显示 {{ selected.length }} / {{ draft.length }} 列</span>
+          <el-button size="small" :disabled="!matched.length" @click="toggleColumns(true)">显示匹配列</el-button>
+          <el-button size="small" :disabled="!matched.length" @click="toggleColumns(false)">隐藏匹配列</el-button>
+        </div>
         <div class="views__columns">
-          <div v-for="(column, index) in draft" :key="column.key" class="views__row">
-            <el-checkbox v-model="column.visible">{{ column.title }}</el-checkbox>
-            <el-button text :aria-label="`上移${column.title}`" :disabled="!index" @click="move(index, -1)">上移</el-button>
-            <el-button text :aria-label="`下移${column.title}`" :disabled="index === draft.length - 1" @click="move(index, 1)">下移</el-button>
+          <p v-if="!matched.length" role="status">没有匹配的列，请更换关键词。</p>
+          <div v-for="(column, index) in draft" v-show="matched.includes(column)" :key="column.key" class="views__row">
+            <el-checkbox v-model="column.visible" :disabled="query?.sort?.field === column.key">
+              {{ column.title }}<small v-if="query?.sort?.field === column.key">（排序列）</small>
+            </el-checkbox>
+            <el-button text :aria-label="`上移${column.title}`" :disabled="column === matched[0]" @click="move(index, -1)">上移</el-button>
+            <el-button text :aria-label="`下移${column.title}`" :disabled="column === matched.at(-1)" @click="move(index, 1)">下移</el-button>
           </div>
         </div>
         <p v-if="!canSave" role="alert">请先成功查询，至少保留一个显示列，并保留当前排序列。</p>
@@ -88,6 +97,14 @@ const title = ref("");
 const draft = ref([]);
 const density = ref("small");
 const keyword = ref("");
+const columnSearch = ref("");
+const matched = computed(() => draft.value.filter((item) =>
+  [item.title, item.key].some((part) => String(part).toLowerCase().includes(columnSearch.value.trim().toLowerCase()))));
+
+/** @param {boolean} visible 是否展示本次找到的字段。 @returns {void} 仅修改本地布局草稿，排序字段始终保留。 */
+function toggleColumns(visible) {
+  for (const column of matched.value) column.visible = visible || props.query?.sort?.field === column.key;
+}
 const feedback = ref("");
 const available = computed(() => props.columns.filter((column) => column.key !== "operation"));
 const selected = computed(() => draft.value.filter((column) => column.visible).map((column) => column.key));
@@ -106,6 +123,7 @@ function describe(view) {
 
 /** @returns {void} 还原草稿为原表列顺序与间距，不修改已保存视图。 */
 function reset() {
+  columnSearch.value = "";
   density.value = "small";
   draft.value = available.value.map(({ key, title }) => ({ key, title, visible: true }));
 }
@@ -117,7 +135,7 @@ function open() {
   if (props.layout) {
     density.value = props.layout.density;
     const keys = props.layout.columns;
-    for (const item of draft.value) item.visible = keys.includes(item.key);
+    for (const item of draft.value) item.visible = keys.includes(item.key) || props.query?.sort?.field === item.key;
     draft.value.sort((a, b) => (a.visible ? keys.indexOf(a.key) : keys.length) - (b.visible ? keys.indexOf(b.key) : keys.length));
   }
   opened.value = true;
@@ -125,8 +143,13 @@ function open() {
 
 /** @param {number} index 当前列序号。 @param {number} step 方向，为 -1 或 1。 @returns {void} 调整草稿，支持键盘按钮。 */
 function move(index, step) {
-  const [column] = draft.value.splice(index, 1);
-  draft.value.splice(index + step, 0, column);
+  const subset = matched.value;
+  const focus = draft.value[index];
+  const other = subset[subset.indexOf(focus) + step];
+  if (!other) return;
+  const target = draft.value.indexOf(other);
+  draft.value[index] = other;
+  draft.value[target] = focus;
 }
 
 /** @returns {void} 临时应用列与间距。刷新后恢复，不改查询、不写服务端。 */
