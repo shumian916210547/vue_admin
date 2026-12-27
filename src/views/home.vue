@@ -7,6 +7,7 @@
         <p>这里汇总你的登录活跃、基础服务状态、天气、常用入口和位置服务状态。</p>
       </div>
       <div class="workspace-dashboard__header-actions management-page__heading-actions">
+        <AccessPanel />
         <GovernanceReport v-if="getCurrentAuthContext()?.isAdmin" />
         <span class="workspace-dashboard__date">{{ currentDateLabel }}</span>
         <el-button size="small" :loading="refreshing" @click="refreshDashboard">
@@ -208,6 +209,7 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref } from "vue
 import SystemHealthCard from "@/components/SystemHealthCard.vue";
 import { Mixins } from "@/mixins";
 import { getDashboardOverview } from "@/service/dashboard.service";
+import AccessPanel from "@/components/AccessPanel.vue";
 import GovernanceReport from "@/components/GovernanceReport.vue";
 import Parse, { getCurrentAuthContext } from "@/service/parse-client";
 import { getCurrentWeather, getWeatherRuntimeConfig } from "@/service/weather.service";
