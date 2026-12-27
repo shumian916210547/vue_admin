@@ -56,6 +56,8 @@
               <el-button type="primary" :loading="working" @click="submit">确认新增 {{ checked.rows.length }} 条</el-button>
             </template>
           </template>
+          <PolicyHistory v-if="tab === 'historyRules' && info.admin" :query="query" :columns="info.columns"
+            :current="info.policy" :choices="choices" @lock="working = $event" @saved="updated" />
           <template v-if="tab === 'rules'">
             <p>企业规则版本 {{ info.policy.revision }}。导入时执行，也可检查当前查询。单条编辑沿用原有校验。重复检查仅覆盖当前授权范围，不是数据库唯一约束。</p>
             <div v-for="(row, index) in rules" :key="index" class="intake__tools">
@@ -114,6 +116,7 @@
 <script setup>
 import { computed, ref, watch } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
+import PolicyHistory from "@/components/PolicyHistory.vue";
 import { intakeRequest } from "@/service/base.service";
 import { CsvSheet } from "@/utils/csv";
 import { align, parseSheet } from "@/utils/intake.mjs";
@@ -126,7 +129,7 @@ const shown = ref(false), working = ref(false), failure = ref(""), info = ref(nu
 const text = ref(""), mapping = ref([]), organization = ref(""), sheet = ref(null), checked = ref(null);
 const rules = ref([]), report = ref(null), issueKey = ref(""), page = ref(1), receipts = ref([]);
 const tabs = computed(() => [...(info.value.writable ? [["input", "批量新增"], ["history", "我的回执"]] : []),
-  ["scan", "质量检查"], ["rules", "企业规则"]]);
+  ["scan", "质量检查"], ["rules", "企业规则"], ...(info.value.admin ? [["historyRules", "版本与移交"]] : [])]);
 const labels = computed(() => Object.fromEntries(info.value.columns.map((col) => [col.key, col.label])));
 const selected = computed(() => mapping.value.filter(Boolean));
 const valid = computed(() => selected.value.length && selected.value.length <= 24 && selected.value.length === new Set(selected.value).size);
@@ -233,6 +236,12 @@ async function submit() {
 }
 /** @returns {void} 只加载本人历史。 */
 function history() { receipts.value = []; run(async () => { receipts.value = (await intakeRequest(props.query, "history")).items; }); }
+/** @param {object} policy 已保存规则。 @returns {void} 重建规则草稿，使上一次检查和凭据失效。 */
+function updated(policy) {
+  info.value.policy = policy;
+  checked.value = report.value = null;
+  restore();
+}
 /** @returns {void} 放弃本地草稿，不写服务。 */
 function restore() { rules.value = info.value.policy.rules.map((row) => ({ ...row })); }
 /** @returns {void} 向草稿增加一项。 */
