@@ -116,3 +116,17 @@ assert.deepEqual(inspectRows(itemsToInspect,"",1,false).map(r=>r.index),[1,2,4,3
 assert.deepEqual(inspectRows(itemsToInspect,"是",-1,false),[itemsToInspect[0]]);
 assert.equal(itemsToInspect[0].values[1],null);
 console.log("PASS 大额正负抵消后合计 1，均值未溢出，最小正数中位不归零，排序空值置底且保留行号");
+
+import { ledger } from "../src/utils/ledger.mjs";
+const move = (date,amount) => [date+"T00:00:00.000Z",amount];
+const tx = [move("2028-03-02",4),move("2028-02-28",-5.1),move("2028-02-28",0.1),move("2028-03-03",-8)];
+const ledgerCheck = (book,rows=tx) => ledger({columns:[{type:"Date"},{type:"Number"}],dimension:0,measure:1,rows,book,opening:"3",closing:"-6.1",floor:"2"});
+assert.deepEqual(ledgerCheck("days").items[0].cells,["2028-02-28",2,"3","0.1","5.1","-5","-2"]);
+assert.deepEqual(ledgerCheck("gaps").items[0].cells,["2028-02-29","2028-03-01",2,"-2"]);
+assert.deepEqual(ledgerCheck("breaches").items.map(item=>item.cells),[
+  ["2028-02-28","2028-03-01",3,"-2","4","2028-03-02"],
+  ["2028-03-03","2028-03-03",1,"-6","8","截至末日未恢复"]]);
+assert.deepEqual(ledgerCheck("closing").items[0].cells.slice(-4),["-6","-6.1","-0.1","短少"]);
+assert.match(ledgerCheck("closing",[[null,2],move("2028-03-01",null)]).hint,/原行号 1、2/);
+assert.equal(ledgerCheck("gaps",[move("0001-01-01",1),move("9999-12-31",1)]).items.length,1);
+console.log("PASS 闰日无流水、低余额持续与恢复、未恢复、期末差额精确、缺失阻断，跨万年只记录一个空档");

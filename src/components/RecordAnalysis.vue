@@ -34,6 +34,30 @@
         </div>
         <p>{{ descriptions[state.mode] }}</p>
         <div class="check__bar">
+          <template v-if="state.mode === 'ledger'">
+            <label>核对类型
+              <select v-model="state.book" aria-label="流水核对类型">
+                <option v-for="(label, id) in books" :key="id" :value="id">{{ label }}</option>
+              </select>
+            </label>
+            <label>过账日
+              <select v-model="state.dimension" aria-label="过账日">
+                <option v-for="field in dimensions" :key="field.key" :value="field.index">{{ field.title }}</option>
+              </select>
+            </label>
+            <label>变动量
+              <select v-model="state.measure" aria-label="变动量">
+                <option v-for="field in measures" :key="field.key" :value="field.index">{{ field.title }}</option>
+              </select>
+            </label>
+            <label>期初数<input type="text" maxlength="40" aria-label="期初数" v-model="state.opening" placeholder="必须填写"></label>
+            <template v-if="state.book === 'breaches'">
+              <label>警戒线<input type="text" maxlength="40" aria-label="余额警戒线" v-model="state.floor"></label>
+              <p>仅日终严格低于警戒线时计入。明细为区间内的变动。</p>
+            </template>
+            <p v-if="state.book === 'gaps'">无流水可能是休息日或当前筛选所致。明细为前后两个过账日的记录。</p>
+            <label v-if="state.book === 'closing'">实结数<input type="text" maxlength="40" aria-label="实结数" v-model="state.closing"></label>
+          </template>
           <template v-if="state.mode === 'diagnose'">
             <label>检查方式
               <select v-model="state.check" aria-label="专项检查方式" @change="select('diagnose')">
@@ -180,6 +204,7 @@
 import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from "vue";
 import { readAnalysis } from "@/service/base.service";
 import { checks, guide, diagnose } from "@/utils/diagnose.mjs";
+import { books, ledger } from "@/utils/ledger.mjs";
 import { coverage, instructions, scenarios } from "@/utils/coverage.mjs";
 import { reconcile } from "@/utils/reconcile.mjs";
 import { display, evaluate, inspectRows, summary } from "@/utils/analysis.mjs";
@@ -188,11 +213,12 @@ import { CsvSheet } from "@/utils/csv";
 
 const props = defineProps({ fields: Object, columns: Array, query: Object, busy: Boolean });
 const modes = {
-  coverage:"库存保障", checklist: "清单对账", summary: "数值概览", group: "分组汇总", time: "日期趋势", pivot: "交叉表",
+  ledger:"流水核对", coverage:"库存保障", checklist: "清单对账", summary: "数值概览", group: "分组汇总", time: "日期趋势", pivot: "交叉表",
   diagnose: "专项诊断", missing: "缺失检查", duplicate: "组合判重", range: "阈值检查", compare: "记录对比",
 };
 const descriptions = {
   diagnose: "使用同一批已读取的记录，只生成待核实的线索。",
+  ledger:"请先限定单账户、币种或物料。使用正入负出的变动量，勿选余额快照。按 UTC 日终累计，空档期间沿用上次日终，仅从首笔计算到末笔，不反映日内低点。",
   coverage:"按可见库存与本地规划假设逐项测算。单位须一致，固定日耗，UTC 自然日，不考虑节假日、分次到货或损耗。不写回、不下单，假设不上传。",
   checklist: "从电子表格粘贴两列，按文本唯一标识核对实测数与当前台账。仅在浏览器内计算，不上传、不写回。最多 500 行。",
   summary: "按已读取的数值计算，空值不参与。非整除均值为近似数。可查看参与计算的记录。",
@@ -232,14 +258,19 @@ function forgetDetails() {
   detailPage.value = 1;
 }
 const find = ref(""), choosing = ref(false), chosenFields = ref([]), projection = ref(null);
-const state = reactive({ scenario:"reserved", basis:"", delay:1, plan:"", check: "link", required: [], mode: "summary", dimension: 0, second: 1, measure: -1, keys: [], period: "day", low: "", high: "", chosen: [], pasted: "", combine: false, varianceOrder: false, differences: true, tolerance: "0", changed: true });
-watch(() => [state.dimension,state.measure], () => { state.combine = false; });
+const state = reactive({ opening:"", floor:"0", closing:"", book:"days", scenario:"reserved", basis:"", delay:1, plan:"", check: "link", required: [], mode: "summary", dimension: 0, second: 1, measure: -1, keys: [], period: "day", low: "", high: "", chosen: [], pasted: "", combine: false, varianceOrder: false, differences: true, tolerance: "0", changed: true });
+watch(() => [state.dimension, state.measure, state.mode], () => {
+  state.combine = false;
+  state.opening = state.closing = "";
+  state.floor = "0";
+});
+watch(() => state.book, () => { if (state.mode === "ledger") find.value = ""; });
 const rows = computed(() => snapshot.value?.rows || []);
 const columns = computed(() => snapshot.value?.columns || []);
 const measures = computed(() => columns.value.filter((item) => item.type === "Number"));
 const dimensions = computed(() => {
   if (state.mode === "diagnose" && ["variants","invisible"].includes(state.check)) return columns.value.filter((item) => item.type === "String");
-  if (state.mode === "time" || (state.mode === "diagnose" && state.check === "age")) return columns.value.filter((item) => item.type === "Date");
+  if (["time","ledger"].includes(state.mode) || (state.mode === "diagnose" && state.check === "age")) return columns.value.filter((item) => item.type === "Date");
   if (["checklist","coverage"].includes(state.mode)) return columns.value.filter((item) => item.type === "String");
   return columns.value;
 });
@@ -260,6 +291,7 @@ const choices = computed(() => {
 const raw = computed(() => {
   if (!snapshot.value || !rows.value.length) return { items: [], headers: [] };
   const data = { ...state, columns: columns.value, rows: rows.value };
+  if (state.mode === "ledger") return ledger(data);
   if (state.mode === "diagnose") return diagnose({ ...data, checkedAt: snapshot.value.checkedAt, keys: state.required });
   if (state.mode === "coverage") return coverage(data);
   return state.mode === "checklist" ? reconcile(data) : evaluate(data);
@@ -309,7 +341,7 @@ function clear() {
   snapshot.value = null;
   details.value = false;
   forgetDetails();
-  Object.assign(state, { scenario:"reserved", basis:"", delay:1, plan:"", check: "link", required: [], keys: [], low: "", high: "", chosen: [], pasted: "", combine: false, varianceOrder: false, differences: true, tolerance: "0", changed: true, period: "day" });
+  Object.assign(state, { opening:"", floor:"0", closing:"", book:"days", scenario:"reserved", basis:"", delay:1, plan:"", check: "link", required: [], keys: [], low: "", high: "", chosen: [], pasted: "", combine: false, varianceOrder: false, differences: true, tolerance: "0", changed: true, period: "day" });
 }
 /** @returns {Promise<void>} 按提交条件重新鉴权读取，出错不回退旧数据或本页。 */
 async function refresh() {
@@ -402,7 +434,9 @@ async function verify(exporting) {
 }
 /** @returns {void} 仅下载当前方法的结果，不后台附加原始行。 */
 function download() {
-  const context = state.mode === "coverage" ? scenarios[state.scenario] + " · " + state.basis + " UTC · 库存列 " +
+  const context = state.mode === "ledger" ? books[state.book] + " · UTC · " + columns.value[state.dimension].title +
+    " · " + columns.value[state.measure].title + " · 期初 " + state.opening + (state.book === "breaches" ? " · 警戒线 " + state.floor : "") :
+    state.mode === "coverage" ? scenarios[state.scenario] + " · " + state.basis + " UTC · 库存列 " +
     columns.value[state.measure].title + (state.scenario === "delay" ? " · 延期 " + state.delay + " 天" : "") :
     state.mode === "diagnose" ? checks[state.check] : state.mode === "checklist" ? (state.combine ? "分批合计 · " : "唯一标识 · ") + "容差 " + state.tolerance : state.mode === "range" ? "下限 " + state.low + " 上限 " + state.high :
     state.mode === "time" ? (state.period === "month" ? "按月" : "按日") : modes[state.mode];
