@@ -208,10 +208,10 @@ const fieldValue = (field, value) => {
 
 /**
  * 按 Schema 创建业务记录，Pointer 和 Date 沿用统一编码，成功后通知用户。
- * @param {{className: string, fields: object, params: object}} input 必填，目标表、字段元数据及已校验表单值。
- * @returns {Promise<void>} 写入和通知完成；服务错误由 Capture 提示并向调用方抛出。
+ * @param {{className: string, fields: object, params: object, inline?: boolean}} input 必填，目标表、字段元数据及已校验表单值。
+ * @returns {Promise<void>} inline 模式由表单提示，其他错误由 Capture 提示并向调用方抛出。
  */
-export const InsertRow = async ({ className, fields, params }) => {
+export const InsertRow = async ({ className, fields, params, inline }) => {
   const Table = Parse.Object.extend(className);
   const table = new Table();
   Object.keys(params).forEach((key) => {
@@ -224,6 +224,7 @@ export const InsertRow = async ({ className, fields, params }) => {
       objectId: sessionStorage.getItem("companyId"),
     });
   }
+  if (inline) { await table.save(); return; }
   return await Capture(table.save()).then((success) => {
     ElNotification.success({
       title: sessionStorage.getItem("pageName"),
@@ -236,14 +237,13 @@ export const InsertRow = async ({ className, fields, params }) => {
 };
 
 /**
- * 查询已授权的目标记录后只保存本次表单字段，避免回传无关只读属性或覆盖其他用户更新。
- * @param {{className: string, fields: object, params: {objectId: string}}} input 必填，目标类、字段和含记录 ID 的表单值。
- * @returns {Promise<void>} 写入和成功提示完成；查询或保存失败由 Capture 提示并抛出。
+ * 携带版本时直接提交差量，不额外读回整行。无版本沿用原查询流程，避免回传无关只读属性或覆盖其他用户更新。
+ * @param {{className: string, fields: object, params: {objectId: string}, ifUpdatedAt?:string}} input 必填，目标类、字段和含记录 ID 的表单值。
+ * @returns {Promise<void>} 有版本时由表单提示结果，其他错误由 Capture 提示并抛出。
  */
-export const UpdateById = async ({ className, fields, params }) => {
-  const Table = new Parse.Query(className);
-  Table.equalTo("objectId", params.objectId);
-  const table = await Capture(Table.first());
+export const UpdateById = async ({ className, fields, params, ifUpdatedAt }) => {
+  const Record = Parse.Object.extend(className);
+  const table = ifUpdatedAt ? new Record({ objectId: params.objectId }) : await loadRecord(className, params.objectId);
   if (!table) return Capture(Promise.reject(new Error("记录不存在或已删除，请刷新列表。")));
   Object.keys(params).forEach((key) => {
     if (key !== "objectId") {
@@ -257,7 +257,9 @@ export const UpdateById = async ({ className, fields, params }) => {
       objectId: sessionStorage.getItem("companyId"),
     });
   }
-  return await Capture(table.save({ fields: Object.keys(params).filter((key) => key !== "objectId") })).then((success) => {
+  const save = table.save({ ifUpdatedAt, fields: Object.keys(params).filter((key) => key !== "objectId") });
+  if (ifUpdatedAt) { await save; return; }
+  return await Capture(save).then((success) => {
     ElNotification.success({
       title: sessionStorage.getItem("pageName"),
       message:
@@ -268,15 +270,25 @@ export const UpdateById = async ({ className, fields, params }) => {
 };
 
 /**
- * 删除已由界面二次确认的记录，服务端仍执行授权与租户校验。
- * @param {{className: string, objectId: string}} input 必填，目标表名和记录 ID。
- * @returns {Promise<void>} 删除和成功通知完成；不存在或请求失败时 Capture 提示并抛出。
+ * @param {string} className 业务表名。 @param {string} objectId 行标识。
+ * @returns {Promise<object|undefined>} 按当前查询许可重读单行，越界时无结果，网络错误由 Capture 转交。
  */
-export const removeById = async ({ className, objectId }) => {
-  const Table = new Parse.Query(className);
-  Table.equalTo("objectId", objectId);
-  const table = await Capture(Table.first());
+export async function loadRecord(className, objectId) {
+  const query = new Parse.Query(className);
+  query.equalTo("objectId", objectId);
+  return Capture(query.first());
+}
+
+/**
+ * 删除已由界面二次确认的记录，服务端仍执行授权与租户校验。
+ * @param {{className: string, objectId: string, ifUpdatedAt?:string}} input 必填，目标表名和记录 ID，可选版本。
+ * @returns {Promise<void>} 有版本时由列表提示结果，其他错误由 Capture 提示并抛出。
+ */
+export const removeById = async ({ className, objectId, ifUpdatedAt }) => {
+  const Record = Parse.Object.extend(className);
+  const table = ifUpdatedAt ? new Record({ objectId }) : await loadRecord(className, objectId);
   if (!table) return Capture(Promise.reject(new Error("记录不存在或已删除，请刷新列表。")));
+  if (ifUpdatedAt) { await table.destroy(ifUpdatedAt); return; }
   return await Capture(table.destroy()).then((success) => {
     ElNotification.success({
       title: sessionStorage.getItem("pageName"),

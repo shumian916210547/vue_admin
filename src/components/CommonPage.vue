@@ -24,6 +24,7 @@
   >
     <template #top>
       <slot name="top"></slot>
+      <p v-if="notice" role="status" class="page-notice">{{ notice }}</p>
       <TableViews
         v-if="personalViews && (workspace || viewError)" :class-name="className" :workspace="workspace" :error="viewError"
         :columns="tableColumns" :layout="appearance" :query="appliedQuery" :busy="tableLoading"
@@ -52,6 +53,11 @@
     </template>
   </CommonTable>
   <CommonForm
+    ref="editor"
+    :business="personalViews"
+    :save-error="saveError"
+    :source-rows="tableData"
+    :visible-keys="visibleColumns.map(column => column.key)"
     :className="className"
     :displayName="displayName"
     :fields="formFields"
@@ -201,6 +207,16 @@ const loadColumns = (fields) => {
 
 const tableData = ref([]);
 const tableLoading = ref(false);
+const editor = ref();
+const notice = ref("");
+const saveError = ref("");
+/** @param {Error} error 写请求异常。 @returns {string} 仅展示已知错误，未知结果不鼓励盲目重试。 */
+function writeMessage(error) {
+  if (["ROW_CHANGED", "ROW_BUSY", "ROW_UNAVAILABLE"].includes(error?.code)) return error.message;
+  if (error?.status === 403 || error?.status === 404) return "请检查当前授权和记录是否仍然有效";
+  if (error?.status === 400) return "请检查填写内容和所属组织";
+  return "未确认写入结果，请核对列表后再决定是否重试";
+}
 const saving = ref(false);
 const deleting = ref(false);
 /** 递增请求序号使最后发出的查询拥有提交结果的权限；卸载后也不再更新状态。 */
@@ -291,6 +307,7 @@ const handleTableChange = async (pageNum, pageSize) => {
 /** 打开新增弹窗；无参数，返回 void，仅更新本地表单状态。 */
 const handleInsert = () => {
   formModal.type = "add";
+  notice.value = saveError.value = "";
   formModal.show = true;
 };
 
@@ -303,10 +320,16 @@ const handleDelete = async (arg) => {
   if (deleting.value) return;
   deleting.value = true;
   try {
-    await removeById({ objectId: arg.objectId, className: props.className });
+    if (props.personalViews && !arg.updatedAt) {
+      notice.value = "版本缺失，请先刷新列表";
+      return;
+    }
+    await removeById({ objectId: arg.objectId, className: props.className, ifUpdatedAt: props.personalViews ? arg.updatedAt : undefined });
+    if (props.personalViews) notice.value = "已删除记录";
     await loadData(queryState);
-  } catch {
-    // Capture 已显示失败原因，列表保持原样以便重试。
+  } catch (error) {
+    if (props.personalViews) notice.value = writeMessage(error);
+    if (error?.code === "ROW_CHANGED" || error?.status === 404) await loadData(queryState);
   } finally {
     deleting.value = false;
   }
@@ -315,15 +338,18 @@ const handleDelete = async (arg) => {
 /**
  * 保存校验后的新增或编辑数据，写入期间锁定弹窗并阻止重复请求。
  * @param {Record<string, unknown>} arg 必填，CommonForm 校验通过的字段值。
- * @returns {Promise<void>} 成功关闭弹窗并刷新列表；Capture 提示失败后保留输入。
+ * @param {{again?: boolean,version?:string}} [options] 成功后继续录入或校验编辑版本。
+ * @returns {Promise<void>} 成功关闭或重置弹窗并刷新列表；Capture 提示失败后保留输入。
  */
-const handleOk = async (arg) => {
+const handleOk = async (arg, options = {}) => {
   if (saving.value) return;
   saving.value = true;
+  saveError.value = "";
   try {
     switch (formModal.type) {
       case "add":
         await InsertRow({
+          inline: props.personalViews,
           className: props.className,
           params: arg,
           fields,
@@ -331,6 +357,7 @@ const handleOk = async (arg) => {
         break;
       case "edit":
         await UpdateById({
+          ifUpdatedAt: options.version,
           className: props.className,
           params: Object.assign({}, { objectId: editState.objectId }, arg),
           fields,
@@ -339,10 +366,17 @@ const handleOk = async (arg) => {
       default:
         break;
     }
-    formModal.show = false;
+    if (options.again && formModal.type === "add") editor.value?.continueEntry();
+    else {
+      formModal.show = false;
+      if (props.personalViews) notice.value = formModal.type === "add" ? "已新增记录" : "已保存修改";
+    }
+    if (props.personalViews) notice.value = "已删除记录";
     await loadData(queryState);
-  } catch {
-    // Capture 已通知用户，保留弹窗和输入，允许修正后重新提交。
+  } catch (error) {
+    if (props.personalViews) notice.value = writeMessage(error);
+    if (error?.code === "ROW_CHANGED") await editor.value?.checkLatest();
+    else if (props.personalViews) saveError.value = writeMessage(error);
   } finally {
     saving.value = false;
   }
@@ -372,6 +406,8 @@ const handleEdit = (arg) => {
     }
   });
   editState.objectId = arg.objectId;
+  editState.updatedAt = arg.updatedAt;
+  notice.value = saveError.value = "";
   formModal.show = true;
 };
 
@@ -441,3 +477,11 @@ if (!appliedQuery.value) await loadData(queryState);
 /* 将组件内方法暴露出来，使其他组件可以访问 */
 defineExpose({ loadData, queryState, tableData });
 </script>
+
+<style lang="scss" scoped>
+.page-notice {
+  margin: 0;
+  color: var(--app-text);
+  overflow-wrap: anywhere;
+}
+</style>

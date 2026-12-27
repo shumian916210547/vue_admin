@@ -1,5 +1,9 @@
 # Shumian Vue Admin · Vue 3 低代码管理后台
 
+> **最新正式版**（2026-12-26 PST 核对）　[API v1.9.0 使用文档](https://github.com/shumian916210547/admin_server/blob/v1.9.0/README.md) · [Web v0.10.0 使用文档](https://github.com/shumian916210547/vue_admin/blob/v0.10.0/README.md)
+>
+> **master 可能包含未发布功能。** 两仓 package 版本与正式版相同时，功能也可能不同。例如个人排期和日历下载在这对标签之后加入。按标签安装请对照上述文档，使用主干请同时记录两个提交号。
+
 [![Web CI](https://github.com/shumian916210547/vue_admin/actions/workflows/ci.yml/badge.svg)](https://github.com/shumian916210547/vue_admin/actions/workflows/ci.yml)
 
 一个使用 **Vue 3 + Vue Router + Vuex + Element Plus** 构建的低代码管理端。它通过 Schema、Module、Route 和权限元数据动态生成管理菜单、数据列表和编辑表单，并通过 Express BFF 安全访问后端数据。
@@ -12,6 +16,7 @@
 
 ## 核心功能
 
+- 动态业务表支持连续录入、从本页参考行补空、改动核对与过期冲突处理。请配套升级两仓，详见 [业务表单](docs/SYSTEM_USAGE.md#业务表单与版本核对)。
 - 独立「摄像头管理」模块：`/camera/organizations`、`/camera/devices`、`/camera/members`、`/camera/video` 提供三类组织树、设备归属与筛选、成员授权、1–16分屏视频墙和个人监控视图。视频中心支持流畅/标准、拖拽设备、暂停恢复、全屏和断线重试，离页释放全部连接；旧 `/system/camera` 跳转设备管理。见 [独立模块指南](docs/CAMERA_WORKSPACE_GUIDE.md)。
 
 - 局域网 IPC 管理：`/camera/devices` 支持扫描关联、设备名称/封面配置、实时预览、服务器录像回放与 SD 卡/NVR 设备历史回放。Chrome/Edge 使用 HLS.js，Safari 使用原生 HLS；前端只访问同源 BFF。后端需 FFmpeg、设备加密密钥和 IPC 数据库迁移；萤石/小米仅支持开放本地协议的型号，详见 [IPC 指南](docs/IPC_CAMERA_GUIDE.md)。

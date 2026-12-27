@@ -157,6 +157,27 @@ async function main() {
   assert.deepEqual(requests.at(-1).data.attributes, { owner: null });
   console.log("PASS 未修改日期仍按 Date 保存，清空 Pointer 写 null，编辑只提交表单字段");
 
+  const { transfer, differences } = loadSource("service/entry.js", {});
+  const scalar = { isTable: true, type: "String", editComponent: "ElInput" };
+  const fields = {
+    status: scalar, token: scalar, hidden: { ...scalar, isTable: false }, masked: { ...scalar, editComponent: "ElInputPassword" },
+    disabled: { ...scalar, componentOption: { disabled: true } }, organization: scalar, only: { ...scalar, isSole: true },
+    count: { isTable: true, type: "Number", editComponent: "ElInputNumber" },
+    active: { isTable: true, type: "Boolean", editComponent: "ElSwitch" },
+    date: { isTable: true, type: "Date", editComponent: "ElDatePicker" },
+  };
+  const values = { ...Object.fromEntries(Object.keys(fields).map((key) => [key, "a"])), count: 0, active: false, date: source.date };
+  assert.deepEqual(transfer(fields, values, Object.keys(values)), { status: "a", count: 0, active: false, date: source.date });
+  assert.deepEqual(transfer(fields, { status: ["a"], active: 1, count: NaN, date: "invalid" }, Object.keys(fields)), {});
+  const diff = differences(fields, ["status", "date", "count", "active"], values,
+    { ...values, count: 1, status: "b", date: source.date.toISOString() }, { ...values, count: 1, status: "c", active: true });
+  assert.deepEqual(diff.map((v) => [v.key, v.local, v.changed, v.conflict]),
+    [["status", true, true, true], ["count", true, true, false], ["active", false, true, false]]);
+  requests.length = 0;
+  await service.UpdateById({ className: "RegressionRecord", fields, params: { objectId: "row-0", count: 0 }, ifUpdatedAt: source.date.toISOString() });
+  assert.equal(requests.length, 1);
+  assert.deepEqual(requests[0].data, { attributes: { count: 0 }, ifUpdatedAt: source.date.toISOString() });
+  console.log("PASS 表单复用白名单、同值合并、三方分歧识别和带版本的单请求修改");
   requests.length = 0;
   const all = await service.findAll("RegressionRecord", { active: false, rank: 0 });
   assert.equal(all.length, 1203);

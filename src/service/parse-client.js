@@ -145,7 +145,7 @@ class ParseObject {
 
   /**
    * 保存当前对象的全部属性或指定字段，避免把认证上下文中的只读 Pointer 一并提交给 BFF。
-   * @param {{fields?: string[]}} options 可选保存选项；fields 指定本次写入的属性名称集合。
+   * @param {{fields?: string[],ifUpdatedAt?: string}} options 可选保存选项；fields 指定本次写入的属性名称集合。
    * @returns {Promise<ParseObject>} 服务端返回的规范化对象，并同步当前用户认证上下文。
    * @throws {Error} CSRF、权限、Schema、会话或网络请求失败时抛出统一错误。
    */
@@ -161,7 +161,7 @@ class ParseObject {
     delete attributes.createdAt;
     delete attributes.updatedAt;
     const result = this.id
-      ? await request({ method: "put", url: `/data/${encodeURIComponent(this.className)}/${encodeURIComponent(this.id)}`, data: { attributes } })
+      ? await request({ method: "put", url: `/data/${encodeURIComponent(this.className)}/${encodeURIComponent(this.id)}`, data: { attributes, ifUpdatedAt: options.ifUpdatedAt } })
       : await request({ method: "post", url: `/data/${encodeURIComponent(this.className)}`, data: { attributes } });
     this._replace(result);
     if (this.className === "_User" && User.current()?.id === this.id) {
@@ -171,9 +171,10 @@ class ParseObject {
     return this;
   }
 
-  async destroy() {
+  /** @param {string} [ifUpdatedAt] 删除前的记录版本。 @returns {Promise<ParseObject>} 仅删除指定版本，权限或版本错误向上抛出。 */
+  async destroy(ifUpdatedAt) {
     if (!this.id) return this;
-    await request({ method: "delete", url: `/data/${encodeURIComponent(this.className)}/${encodeURIComponent(this.id)}` });
+    await request({ method: "delete", url: `/data/${encodeURIComponent(this.className)}/${encodeURIComponent(this.id)}`, data: ifUpdatedAt ? { ifUpdatedAt } : undefined });
     return this;
   }
 }
