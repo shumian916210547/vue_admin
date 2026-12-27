@@ -279,6 +279,20 @@ async function main() {
   assert.equal(history.length, 8);
   assert.equal(history[0].pageNum, 4);
   assert(!JSON.stringify(history).includes("private"));
+  const compose = (text, opts = {}) => lookup.composeSelection(lookup.selectionGrid(text),
+    ["A", "B"], { column: 0, mode: "replace", ...opts });
+  assert.deepEqual(compose("编号\t号\r\n1\t B \r\n2\tC\r\n3\tC", { column: 1, header: true, trim: true, mode: "union" }).values, ["A", "B", "C"]);
+  assert.deepEqual(compose("B\nC", { mode: "intersect" }).values, ["B"]);
+  assert.deepEqual(compose("B\nC", { mode: "subtract" }).values, ["A"]);
+  assert.deepEqual(compose(" A \n\n A ").duplicates, ["3→1"]);
+  assert.deepEqual(compose(" A \nA").values, [" A ", "A"]);
+  assert(compose("A\nB", { mode: "subtract" }).error);
+  assert(compose("A\tB\nA").error);
+  assert(compose("A\tB", { column: -1 }).error);
+  assert(compose("A".repeat(201)).error);
+  assert(compose("\n".repeat(500)).error);
+  assert(compose(Array.from({ length: 31 }, (_, index) => String(index)).join("\n")).error);
+  console.log("PASS 粘贴矩形选列、集合运算、原行诊断、空结果与错列和超量拒绝");
   const prior = lookup.checkpoint({ where: { n: 0, flag: false, text: "甲" }, exact: { text: true } });
   const draft = { where: { n: 3, text: "甲", raw: ["甲", "", "甲"] }, exact: {}, sort: null };
   assert.deepEqual(lookup.changedFilters(prior, lookup.checkpoint(draft)).sort(), ["flag", "n", "raw", "text"]);
