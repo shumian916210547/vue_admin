@@ -59,3 +59,39 @@ async function verifyBuild() {
 
 await verifyBuild();
 await verifyProxy();
+
+/** @returns {Promise<void>} 对照 Vue 模板显式 Element Plus 标签与按需注册、样式入口，避免新增页面遗漏静态控件。 */
+async function checkElements() {
+  const base = await readFile("src/main.js", "utf8");
+  const extra = await readFile("src/protected-elements.js", "utf8");
+  const styles = await readFile("src/element-styles.js", "utf8");
+  const files = (await readdir("src", { recursive: true })).filter((path) => path.endsWith(".vue"));
+  const tags = new Set();
+  for (const file of files) {
+    const template = (await readFile("src/" + file, "utf8")).split("<script")[0];
+    for (const [, tag] of template.matchAll(/<el-([a-z0-9-]+)\b/g)) {
+      tags.add(tag);
+      const name = "El" + tag.split("-").map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join("");
+      assert((file === "views/login.vue" ? base : base + extra).match(new RegExp("\\b" + name + "\\b")), name);
+      assert(styles.includes("/" + tag + "/style/css.mjs"), tag);
+    }
+  }
+  const chunks = (await readdir("dist/assets")).filter((file) => /^protected-elements-.*\.js$/.test(file));
+  assert.equal(chunks.length, 1);
+  assert(!(await readFile("dist/index.html", "utf8")).includes(chunks[0]));
+  console.log("PASS 管理控件独立于登录入口，检查模板和样式覆盖", tags.size);
+}
+
+const { rememberEntry, hasEntry, takeEntry } = await import("../src/utils/entry-route.mjs");
+for (const input of [null, {}, "/login", "//site", "/foo?bar", "/foo#token", "/a/../b", "/a%2Fb", "/assets/a", "/api/a", "/parse", "/collab/doc"]) {
+  rememberEntry(input);
+  assert.equal(hasEntry(), false);
+  assert.equal(takeEntry(true), "/home");
+}
+rememberEntry("/inventory/MaterialLedger");
+assert.equal(takeEntry(true), "/inventory/MaterialLedger");
+assert.equal(takeEntry(true), "/home");
+rememberEntry("/inventory/MaterialLedger");
+assert.equal(takeEntry(false), "/home");
+console.log("PASS 原入口只消耗一次，拒绝站外跳转、查询参数、片段、特殊路径和非字符串");
+await checkElements();

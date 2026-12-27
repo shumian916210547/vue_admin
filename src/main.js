@@ -2,10 +2,10 @@ import { createApp } from "vue";
 import App from "./App.vue";
 import router from "./router";
 import store from "./store";
-import ElementPlus, { ElNotification } from "element-plus";
+import { provideGlobalConfig, ElNotification, ElButton, ElForm, ElFormItem, ElIcon, ElInput } from "element-plus";
 import zhCn from "element-plus/dist/locale/zh-cn.mjs";
 import "./registerServiceWorker";
-import "element-plus/dist/index.css";
+import "./element-styles";
 import "./assets/scss/global.scss";
 
 import Parse, { getCurrentAuthContext } from "@/service/parse-client";
@@ -50,10 +50,24 @@ const updateAuthVisibility = (el, value) => {
   el.style.display = hasPermission(code, permissions) ? el.dataset.authOriginalDisplay : "none";
 };
 
-const app = createApp(App)
-  .use(store)
-  .use(router)
-  .use(ElementPlus, { size: "small", locale: zhCn });
+const app = createApp(App).use(store);
+provideGlobalConfig({ size: "small", locale: zhCn }, app, true);
+for (const component of [ElButton, ElForm, ElFormItem, ElIcon, ElInput]) app.component(component.name, component);
+let controlsReady = false;
+
+/**
+ * @param {import("vue-router").RouteLocationNormalized} to 通过路由守卫的目标页面。
+ * @returns {Promise<void>} 登录页只用基础表单，受保护页面渲染前补齐组件。下载失败交还路由错误处理，允许再次导航。
+ */
+router.beforeResolve(async (to) => {
+  if (to.path === "/login" || controlsReady) return;
+  const { install } = await import("./protected-elements");
+  if (!controlsReady) {
+    install(app);
+    controlsReady = true;
+  }
+});
+app.use(router);
 
 /**
  * 提示用户已有可用的新前端版本；不会自动刷新，以免中断当前正在编辑的业务数据。

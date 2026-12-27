@@ -1,4 +1,5 @@
 <template>
+  <button type="button" class="skip-content" @click="skipContent">跳到主要内容</button>
   <component
     :iconMap="iconMap"
     :systemOptions="systemOptions"
@@ -7,7 +8,7 @@
     :class="['app-shell', { 'app-shell--top': systemOptions.layout === 'TopLayout' }]"
   >
     <template #layout-content>
-      <el-main
+      <el-main id="workspace-content" tabindex="-1" aria-label="主要内容"
         :class="[
           'app-content',
           'app-scrollbar',
@@ -368,6 +369,9 @@
 </template>
 
 <script setup>
+/** @returns {void} 允许键盘用户跳过长菜单，将焦点移到当前内容区。 */
+function skipContent() { document.getElementById("workspace-content")?.focus(); }
+
 import { ElNotification } from "element-plus";
 import { Loading } from "@element-plus/icons-vue";
 import DeskSearch from "@/components/DeskSearch.vue";
@@ -734,4 +738,18 @@ onUnmounted(() => {
 
 <style lang="scss">
 @use "@/assets/scss/Layout.scss";
+.skip-content {
+  position: fixed;
+  inset-inline-start: 12px;
+  top: 8px;
+  transform: translateY(-160%);
+  z-index: 2100;
+  padding: 10px 16px;
+  background: var(--app-surface);
+  color: var(--app-ink);
+  border: 2px solid var(--app-primary);
+  border-radius: 6px;
+  &:focus { transform: none; }
+}
+
 </style>

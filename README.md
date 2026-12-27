@@ -224,3 +224,5 @@ npm audit
 岗位视图支持分页、到期与历史查找、应用前对照、同岗位替换、成组撤回和目录导出。见[岗位发布管理](docs/SYSTEM_USAGE.md#岗位发布管理)。
 
 业务复核支持按原记录追溯、期限与送审人条件、变更待办和按主题核对时效。见[清单范围和通知](docs/SYSTEM_USAGE.md#复核清单与通知)。
+
+入口仅加载登录表单所需的管理控件，首次进入管理页再加载其余控件。新增组件请同步 `src/protected-elements.js` 和 `src/element-styles.js`，并在构建后运行 `npm run test:toolchain`。见[登录与快捷访问](docs/SYSTEM_USAGE.md#登录与快捷访问)。

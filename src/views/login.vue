@@ -24,7 +24,7 @@
         <div class="login-card__heading">
           <p>欢迎回来</p>
           <h2>登录管理控制台</h2>
-          <span>请输入管理员账号与密码继续操作</span>
+          <span>请输入企业成员账号与密码</span>
         </div>
 
         <el-form
@@ -33,6 +33,7 @@
           size="small"
           label-position="top"
           autocomplete="on"
+          :aria-busy="submitting"
           @submit.prevent="handleLogin"
         >
           <el-form-item
@@ -41,7 +42,9 @@
             :rules="[{ required: true, message: '请输入账号', trigger: 'blur' }]"
           >
             <el-input
+              ref="usernameInput"
               v-model="formState.username"
+              @input="feedback = ''"
               size="small"
               autocomplete="username"
               placeholder="请输入账号"
@@ -56,7 +59,10 @@
             :rules="[{ required: true, message: '请输入密码', trigger: 'blur' }]"
           >
             <el-input
+              ref="passwordInput"
               v-model="formState.password"
+              @keydown="capsState" @keyup="capsState" @blur="caps = false"
+              @input="feedback = ''"
               type="password"
               show-password
               size="small"
@@ -67,6 +73,9 @@
             </el-input>
           </el-form-item>
 
+          <p v-if="caps" class="login-card__caps" role="status">大写锁定已开启</p>
+          <p v-if="feedback" role="alert" class="login-card__error">{{ feedback }}</p>
+          <label v-if="original" class="login-card__return"><input type="checkbox" v-model="resume"> 登录后返回原页面（不带查询参数）</label>
           <el-button
             class="login-card__submit"
             type="primary"
@@ -89,7 +98,7 @@
 
 <script setup>
 import { CircleCheck, Lock, User } from "@element-plus/icons-vue";
-import { ElNotification } from "element-plus";
+import { hasEntry, takeEntry } from "@/utils/entry-route.mjs";
 import { reactive, ref } from "vue";
 import { useRouter } from "vue-router";
 
@@ -102,7 +111,12 @@ const formState = reactive({
   username: "",
   password: "",
 });
-const form = ref();
+const form = ref(), usernameInput = ref(), passwordInput = ref();
+const caps = ref(false), feedback = ref("");
+const original = hasEntry(), resume = ref(true);
+
+/** @param {KeyboardEvent} event 当前密码键盘事件。 @returns {void} 只读取键盘大写状态，不保存按键。 */
+function capsState(event) { caps.value = Boolean(event.getModifierState?.("CapsLock")); }
 
 document.title = `登录 | ${systemTitle}`;
 
@@ -111,24 +125,26 @@ document.title = `登录 | ${systemTitle}`;
  * @returns {Promise<void>} 登录成功后替换到首页；校验或登录失败时显示统一提示并恢复按钮状态。
  */
 const handleLogin = async () => {
-  try {
-    await form.value.validate();
-  } catch {
-    return;
-  }
-  const credentials = { ...formState };
+  if (submitting.value) return;
   submitting.value = true;
+  feedback.value = "";
   try {
-    await Parse.User.logIn(credentials.username, credentials.password);
-    await router.replace("/");
-  } catch (error) {
-    ElNotification.error({
-      title: "登录失败",
-      message: error?.message || "请检查账号、密码和网络连接后重试。",
-    });
-  } finally {
-    submitting.value = false;
-  }
+    try { await form.value.validate(); }
+    catch {
+      (formState.username ? passwordInput : usernameInput).value?.focus();
+      return;
+    }
+    try { await Parse.User.logIn(formState.username, formState.password); }
+    catch (error) {
+      feedback.value = error?.status === 429 ? "尝试次数过多，请稍后再试。" :
+        !error?.status || error.status >= 500 ? "暂时无法连接登录服务，请检查网络后再试。" : "登录失败，请检查账号、密码和账号状态。";
+      passwordInput.value?.focus();
+      return;
+    }
+    formState.password = "";
+    try { await router.replace({ path: takeEntry(resume.value) }); }
+    catch { feedback.value = "登录已完成，页面资源加载失败。请重新加载后继续。"; }
+  } finally { submitting.value = false; }
 };
 </script>
 
@@ -260,6 +276,17 @@ const handleLogin = async () => {
     }
   }
 
+  &__error, &__return, &__caps {
+    display: block;
+    font-size: 14px;
+    line-height: 1.6;
+    margin: 12px 0;
+    color: var(--app-ink);
+  }
+  &__error { color: var(--app-ink); border-inline-start: 3px solid var(--el-color-danger); padding-inline-start: 8px; }
+  :deep(.el-input__wrapper:focus-within) { outline: 2px solid var(--app-primary); outline-offset: 2px; }
+  :deep(.el-input__inner:focus-visible) { outline: none; }
+  &__return { cursor: pointer; }
   &__submit {
     width: 100%;
     margin-top: 8px;
