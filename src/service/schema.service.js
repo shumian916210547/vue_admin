@@ -220,7 +220,12 @@ const InsertSchema = async (className, nickName, organizationScoped) => {
   const schema = new Schema();
   schema.set("name", className);
   schema.set("nickName", nickName);
-  schema.set("fields", {});
+  // PostgreSQL 中 fields 是整个对象。并发读取空快照再分别覆盖会随机丢掉所属组织等字段。
+  const initialFields = organizationScoped ? [...defaultFields, organizationScopeField] : defaultFields;
+  const fields = Object.fromEntries(initialFields.map(({ fieldName, type, fieldOption }) => [
+    fieldName, { type, ...fieldOption },
+  ]));
+  schema.set("fields", fields);
   if (sessionStorage.getItem("companyId")) {
     schema.set("company", {
       __type: "Pointer",
@@ -228,31 +233,14 @@ const InsertSchema = async (className, nickName, organizationScoped) => {
       objectId: sessionStorage.getItem("companyId"),
     });
   }
-  const success = await Capture(schema.save()).catch((err) => {
-    removeSchema(className);
-  });
-  const initialFields = organizationScoped ? [...defaultFields, organizationScopeField] : defaultFields;
-  await Promise.all(
-    initialFields.map((item) => {
-      return setDefaultFields({ className, ...item });
-    })
-  );
+  // 网络错误不代表服务端没有写入。保留物理表，交给管理员核对，禁止自动删除。
+  const success = await Capture(schema.save());
   ElNotification.success({
     title: sessionStorage.getItem("pageName"),
     message: (success.get("name") || success.get("objectId")) + "添加成功",
     duration: 0.5,
   });
   return success;
-};
-
-/* 设置默认字段 */
-const setDefaultFields = async ({
-  className,
-  type,
-  fieldName,
-  fieldOption,
-}) => {
-  await UpdateSchema(className, type, fieldName, fieldOption);
 };
 
 export const UpdateSchema = async (className, type, fieldName, fieldOption) => {

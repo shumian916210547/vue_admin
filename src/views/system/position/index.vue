@@ -12,7 +12,7 @@
             <template #icon><el-icon><Refresh /></el-icon></template>
             刷新配置
           </el-button>
-          <el-button size="small" v-auth="['permission:insert', permissions]" type="primary" @click="openPositionModal('create')">
+          <el-button size="small" v-auth="['permission:insert', permissions]" type="primary" :disabled="loading || !!loadError" @click="openPositionModal('create')">
             <template #icon><el-icon><Plus /></el-icon></template>
             新增岗位
           </el-button>
@@ -59,7 +59,7 @@
           </template>
           <template v-else-if="column.key === 'actions'">
             <div class="position-page__row-actions">
-              <el-button size="small" v-auth="['permission:edit', permissions]" type="primary" link @click="openPositionModal('edit', row.objectId)">编辑权限</el-button>
+              <el-button size="small" v-auth="['permission:edit', permissions]" type="primary" link :disabled="loading || !!loadError" @click="openPositionModal('edit', row.objectId)">编辑权限</el-button>
               <el-popconfirm
                 title="删除岗位会同步删除其页面和按钮权限；此操作不可恢复，确认继续吗？"
                 confirm-button-text="删除"
@@ -189,7 +189,7 @@ const buttonPermissionLabels = {
   "permission:share": "分享",
   "permission:history": "查看历史",
 };
-const loading = ref(false);
+const loading = ref(true);
 const loadError = ref("");
 const positions = ref([]);
 const routes = ref([]);
@@ -375,6 +375,7 @@ const resetPositionForm = () => {
  * @returns {void} 更新岗位表单并显示弹窗。
  */
 const openPositionModal = (mode, positionId = undefined) => {
+  if (loading.value || loadError.value) return;
   positionModal.mode = mode;
   if (mode === "edit") {
     const position = positions.value.find((item) => item.objectId === positionId);

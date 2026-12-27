@@ -61,6 +61,42 @@ function installBrowser() {
 /** @returns {Promise<void>} 验证空值复制、Date 编码、完整分页、筛选以及会话恢复；失败使进程退出非零。 */
 async function main() {
   installBrowser();
+  const metadata = [];
+  let failMetadata = false;
+  const { createSchema: createBusiness } = loadSource("service/schema.service.js", {
+    "@/service/parse-client": { default: {}, __esModule: false,
+      Schema: class {
+        /** @returns {void} 仅记录测试契约，无网络写入。 */
+        addPointer() {}
+        /** @returns {Promise<void>} 模拟建表响应，不接触数据库。 */
+        async save() {}
+      },
+      Object: { extend: () => class {
+        /** @param {string} key 字段。 @param {unknown} value 元数据。 @returns {void} 只更新测试对象。 */
+        set(key, value) { this[key] = value; }
+        /** @param {string} key 字段。 @returns {unknown} 元数据。 */
+        get(key) { return this[key]; }
+        /** @returns {Promise<object>} 记录唯一一次完整保存，故障时拒绝。 */
+        async save() {
+          metadata.push(this.fields);
+          if (failMetadata) throw new Error("metadata unavailable");
+          return this;
+        }
+      } },
+    },
+    "@/service/service.config": { Capture: (promise) => promise },
+    "element-plus": { ElNotification: { success() {} } },
+  });
+  await createBusiness({ className: "Ledger", nickName: "台账", organizationScoped: true });
+  assert.equal(metadata.length, 1);
+  assert.deepEqual(Object.keys(metadata[0]).sort(), ["company", "createdAt", "objectId", "organization", "updatedAt"]);
+  assert.equal(metadata[0].organization.targetClass, "Organization");
+  failMetadata = true;
+  await assert.rejects(createBusiness({ className: "Manual", nickName: "待核对" }), /metadata unavailable/);
+  assert.equal(metadata.length, 2);
+  assert(!metadata[1].organization);
+  console.log("PASS 默认字段整份保存，保留组织指针且元数据失败不自动删表");
+
   const { deepClone } = loadSource("utils/utils.js", {});
   const source = { empty: null, date: new Date("2026-11-01T12:00:00Z"), values: [false, 0], fn: () => 7 };
   source.self = source;
