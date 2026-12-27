@@ -18,3 +18,5 @@ assert.equal(issue({ result: { count: 0, samples: 0 } }), "没有匹配行");
 assert.equal(issue({ result: { count: 3, samples: 2 } }), "缺少 1 个样本");
 assert.equal(issue(row), "");
 console.log("PASS 指标对照、基准零、同字段同统计限制、阈值差额、缺样和失效分流");
+
+assert.equal(issue({ definition: { kind: "runway" }, result: { count: 3, samples: 3, value: null } }), "没有今天或未来的日期");

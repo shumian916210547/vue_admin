@@ -5,8 +5,10 @@
     <section class="board" :aria-busy="working">
       <div class="board__row">
         <el-button size="small" :type="shared ? 'primary' : 'default'" :disabled="working" @click="switchTo(true)">岗位视图</el-button>
-        <el-button size="small" :type="!shared ? 'primary' : 'default'" :disabled="working" @click="switchTo(false)">我的指标</el-button>
-        <el-button size="small" :loading="working" @click="switchTo(shared)">刷新清单</el-button>
+        <el-button size="small" :type="!shared && !monitoring ? 'primary' : 'default'" :disabled="working" @click="switchTo(false)">我的指标</el-button>
+        <el-button v-if="monitoring || (!shared && data?.monitorTools)" size="small" :disabled="working"
+          :type="monitoring ? 'primary' : 'default'" @click="switchTo(false, true)">运营监测</el-button>
+        <el-button size="small" :loading="working" @click="switchTo(shared, monitoring)">刷新清单</el-button>
         <el-button size="small" v-if="shared && (page > 1 || scope || term || mode !== 'active' || !data)" :disabled="working"
           @click="directoryReset(); switchTo(true)">重置目录</el-button>
       </div>
@@ -36,7 +38,8 @@
           </div>
         </template>
         <template v-else>
-          <p>只在主动检查时读取匹配数据。{{ data.metricTools ? "行数仅读总量，数值指标限 500 行" : "单项限 500 行" }}，数值统计忽略空值。检查结果不保存，不发送通知。</p>
+          <p v-if="monitoring">独立保存最多六项。每项至多 500 行，按当前授权主动读取。日期按服务器 UTC 自然日。未设置自动告警。</p>
+          <p v-else>只在主动检查时读取匹配数据。{{ data.metricTools ? "行数仅读总量，数值指标限 500 行" : "单项限 500 行" }}，数值统计忽略空值。检查结果不保存，不发送通知。</p>
           <div class="board__row">
             <el-button size="small" type="primary" :disabled="!data.items.length" @click="measure">检查全部指标</el-button>
             <label v-if="checked"><input type="checkbox" v-model="alertOnly">只看超出范围</label>
@@ -45,7 +48,7 @@
           <template v-if="data.metricTools">
             <div v-if="single" class="board__row">
               <strong>本次只检查一项</strong>
-              <el-button size="small" @click="switchTo(false)">返回指标清单</el-button>
+              <el-button size="small" @click="switchTo(false, monitoring)">返回指标清单</el-button>
             </div>
             <label v-if="checked"><input type="checkbox" v-model="issuesOnly">只看需核查项（{{ attention }}）</label>
             <section v-if="bases.length" class="board__editor">
@@ -97,6 +100,7 @@
                 <label>上限<input v-model="high" type="number" step="any" aria-label="指标上限" placeholder="可不设"></label>
               </template>
             </div>
+            <p v-if="monitoring" role="status">{{ help[kind] }} 阈值为非负数，百分比输入 0 到 100。</p>
             <p v-if="shared && !data.roles.length">尚无分配此页的普通岗位。请管理员先核对页面权限。</p>
             <p v-else-if="!shared && !allowed.length">当前展示列不支持该统计方式，请检查字段类型。</p>
             <template v-if="!shared && data.metricTools">
@@ -165,7 +169,22 @@ const editor = ref(null), notice = ref("");
 const shared = ref(true), shown = ref(false), working = ref(false), error = ref(""), data = ref(null), creating = ref(false);
 const name = ref(""), role = ref(""), days = ref(30), key = ref(""), kind = ref("count"), low = ref(""), high = ref("");
 const checked = ref(false), alertOnly = ref(false);
-const kinds = { count: "行数", sum: "总和", average: "平均值", minimum: "最小值", maximum: "最大值" };
+const monitoring = ref(false);
+const help = {
+  coverage: "有值行占全部行的百分比。空白文本按缺失计，零和否有效。",
+  distinct: "排除缺失值后去重，区分大小写，保留非空文本的空格。",
+  excess: "同值只留一条时可减少的行数，缺失值不计。",
+  pass: "是占已填写是非值的百分比，分母不含缺失。",
+  overdue: "日期早于今天的有效行数，请先按业务状态排除已完成项。",
+  runway: "今天及未来日期中距今天最近的天数。均已过期时没有读数。",
+  deviation: "有效数字的总体标准差，衡量波动幅度。",
+  deficit: "只累计负数的绝对值，正数不能抵消短缺。",
+  zero: "值恰好为零的行数，不含未填。",
+};
+const kinds = computed(() => monitoring.value ? {
+  coverage: "填报率（%）", distinct: "不同取值数", excess: "重复余量", pass: "是值占比（%）",
+  overdue: "已过日期行数", runway: "最近到期天数", deviation: "总体标准差", deficit: "负余额缺口", zero: "零值行数",
+} : { count: "行数", sum: "总和", average: "平均值", minimum: "最小值", maximum: "最大值" });
 const states = { empty: "无数值", low: "低于下限", high: "高于上限", ok: "范围内" };
 const view = computed(() => captureView(props.query || {}, props.columns.filter((col) => col.key !== "operation").map((col) => col.key), props.density || "small"));
 const editing = ref(null), original = ref(null), test = ref(null), single = ref(false), issuesOnly = ref(false);
@@ -187,7 +206,7 @@ async function configure(row, copy = false) {
   editing.value = copy ? null : row;
   original.value = row.view || null;
   name.value = copy ? "" : row.label;
-  kind.value = row.definition?.kind || "count";
+  kind.value = row.definition?.kind || (monitoring.value ? "coverage" : "count");
   key.value = row.definition?.key || "";
   low.value = row.definition?.low ?? "";
   high.value = row.definition?.high ?? "";
@@ -204,6 +223,9 @@ function rebind() {
 function definition() {
   const lower = low.value === "" ? null : Number(low.value);
   const upper = high.value === "" ? null : Number(high.value);
+  if (monitoring.value && [lower, upper].some((v) => v !== null && (v < 0 || (["coverage", "pass"].includes(kind.value) && v > 100)))) {
+    throw Object.assign(new Error("运营阈值不能为负，百分比上限为 100"), { status: 400 });
+  }
   if ([lower,upper].some((v) => v !== null && !Number.isFinite(v)) || (lower !== null && upper !== null && lower > upper)) {
     throw Object.assign(new Error("请检查上下限，不能超出可计算范围或下限大于上限"), { status: 400 });
   }
@@ -237,8 +259,14 @@ function first(row) {
   });
 }
 
-const allowed = computed(() => selectedView.value.columns.filter((col) => kind.value === "count" ?
-  ["Number", "String", "Boolean", "Date"].includes(props.fields[col]?.type) : props.fields[col]?.type === "Number"));
+const allowed = computed(() => selectedView.value.columns.filter((col) => {
+  const field = props.fields[col];
+  if (monitoring.value && field?.editComponent === "ElInputPassword") return false;
+  if (["count", "coverage", "distinct", "excess"].includes(kind.value)) return ["Number", "String", "Boolean", "Date"].includes(field?.type);
+  if (kind.value === "pass") return field?.type === "Boolean";
+  if (["overdue", "runway"].includes(kind.value)) return field?.type === "Date";
+  return field?.type === "Number";
+}));
 const items = computed(() => data.value.items.filter((row) => (!issuesOnly.value || issue(row)) &&
   (!alertOnly.value || ["high", "low"].includes(row.result?.state))));
 
@@ -306,7 +334,7 @@ function differences(before) {
 function clearEditor() {
   editing.value = original.value = test.value = null;
   key.value = low.value = high.value = "";
-  kind.value = "count";
+  kind.value = monitoring.value ? "coverage" : "count";
   creating.value = !creating.value;
   replacing.value = null;
   name.value = role.value = "";
@@ -326,7 +354,7 @@ function criteria(config) {
 function time(at) { return new Date(at).toLocaleString("zh-CN"); }
 /** @param {string} action 工作区操作。 @param {object} [body] 配置数据。 @returns {Promise<object>} 请求失败上抛。 */
 function send(action, body = {}) {
-  return request({ method: "POST", url: "/boards", data: { className: props.query.className, ...body, action }, timeout: ["measure", "preview", "inspect"].includes(action) ? 20000 : 8000 });
+  return request({ method: "POST", url: "/boards", data: { className: props.query.className, ...body, action: monitoring.value ? "monitor." + action : action }, timeout: ["measure", "preview", "inspect"].includes(action) ? 20000 : 8000 });
 }
 /** @param {Function} job 一项操作。 @returns {Promise<void>} 锁定重入，失败不进行写重试。 */
 async function run(job) {
@@ -349,7 +377,7 @@ function clear() {
   creating.value = checked.value = alertOnly.value = false;
   name.value = key.value = role.value = low.value = high.value = error.value = "";
   days.value = 30;
-  kind.value = "count";
+  kind.value = monitoring.value ? "coverage" : "count";
   data.value = null;
 }
 /** @param {boolean} [measure] 是否读取最新业务指标。 @returns {Promise<void>} 仅展示本次成功返回的数据。 */
@@ -360,8 +388,14 @@ async function load(measure = false) {
   data.value = result;
   checked.value = measure;
 }
-/** @param {boolean} flag 是否岗位视图。 @returns {void} 只加载配置。 */
-function switchTo(flag) { if (shared.value !== flag) directoryReset(); shared.value = flag; run(() => load()); }
+/** @param {boolean} flag 是否岗位视图。@param {boolean} [monitor] 运营监测分区。@returns {void} 只加载本人有权访问的配置。 */
+function switchTo(flag, monitor = false) {
+  if (working.value) return;
+  if (shared.value !== flag || monitor !== monitoring.value) directoryReset();
+  shared.value = flag;
+  monitoring.value = !flag && monitor;
+  run(() => load());
+}
 /** @returns {void} 打开时先读当前岗位范围。 */
 function open() { shown.value = true; switchTo(true); }
 /** @returns {void} 用服务端当前权限按项汇总。 */
@@ -405,9 +439,9 @@ function use(row) {
 /** @returns {void} 按当前筛选导出读数，不含个人筛选值或业务行。 */
 function download() {
   new CsvSheet(["名称", "统计", "读数", "有效样本", "状态", "检查时间", "总行数", "需核查", "阈值对照（约）"],
-    items.value.map((row) => [row.label, kinds[row.definition?.kind] || "", row.result?.value ?? "", row.result?.samples ?? "",
+    items.value.map((row) => [row.label, kinds.value[row.definition?.kind] || "", row.result?.value ?? "", row.result?.samples ?? "",
       states[row.result?.state] || "无法计算", row.result?.at || "", row.result?.count ?? "", issue(row),
-      row.result ? headroom(row.definition, row.result) : ""])).download("本次指标.csv");
+      row.result ? headroom(row.definition, row.result) : ""])).download(monitoring.value ? "运营指标.csv" : "本次指标.csv");
 }
 </script>
 
