@@ -279,6 +279,20 @@ async function main() {
   assert.equal(history.length, 8);
   assert.equal(history[0].pageNum, 4);
   assert(!JSON.stringify(history).includes("private"));
+  const prior = lookup.checkpoint({ where: { n: 0, flag: false, text: "甲" }, exact: { text: true } });
+  const draft = { where: { n: 3, text: "甲", raw: ["甲", "", "甲"] }, exact: {}, sort: null };
+  assert.deepEqual(lookup.changedFilters(prior, lookup.checkpoint(draft)).sort(), ["flag", "n", "raw", "text"]);
+  const restored = lookup.patchFilter(lookup.patchFilter(draft, "n", prior), "flag", prior);
+  assert.equal(restored.where.flag, false);
+  assert.equal(restored.where.n, 0);
+  assert.deepEqual(restored.where.raw, ["甲", "", "甲"]);
+  assert.equal(lookup.patchFilter(restored, "text", prior).exact.text, true);
+  assert.equal(draft.where.n, 3);
+  const totals = [0, 5, 2].reduce((log, total) => lookup.remember(log, { ...prior, total }), []);
+  assert.equal(totals.length, 1);
+  assert.equal(totals[0].delta, -3);
+  assert.equal(lookup.remember(totals, { where: {}, total: 2 })[0].delta, undefined);
+  console.log("PASS 筛选逐项差异、保留原始清单与零和否、同条件总数变化及跨条件隔离");
   const start = requests.length;
   const queryFields = { at: { type: "Date" }, name: { type: "String", editComponent: "ElInput" } };
   for (const where of [{ at: [leap[0], null] }, { at: [...leap].reverse() }, { name: [" "] }, { name: Array(31).fill("a") }]) {

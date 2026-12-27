@@ -7,7 +7,7 @@
           {{ collapsed ? "展开筛选" : "收起筛选" }} · {{ activeFilters }} 项
         </el-button>
         <span v-if="business" v-permission="['permission:query', permissions]">
-          <SearchTrail :query="appliedQuery" :draft="draftInfo"
+          <SearchTrail :query="appliedQuery" :draft="draftInfo" :raw-where="where"
             :columns="tableColumns" :fields="fields" :rows="tableData" :busy="tableLoading" @apply="recall" />
         </span>
         <el-button v-if="collapsed" class="mobile-only" :disabled="!hasExportColumns || tableLoading" @click="openExport">导出</el-button>
