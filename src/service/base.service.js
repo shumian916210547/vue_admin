@@ -1,3 +1,4 @@
+import { request } from "./api-client";
 import Parse from "@/service/parse-client";
 import { Capture, FindList, handleParseError } from "@/service/service.config";
 import { ElNotification } from "element-plus";
@@ -283,5 +284,18 @@ export const removeById = async ({ className, objectId }) => {
         (success.get("name") || success.get("objectId")) + "删除成功",
       duration: 3000,
     });
+  });
+};
+
+/**
+ * 复用成功提交的列表条件。排除浏览器中的 company 提示，租户及组织范围均由服务端计算。
+ * @param {object} query 已提交条件。 @param {string[]} columns 当前展示标量列。
+ * @returns {Promise<object>} 有界快照，不提交未保存表单或页码，错误向上抛出。
+ */
+export const readAnalysis = async (query, columns) => {
+  const table = buildListQuery(query);
+  return request({
+    method: "POST", url: "/data/analysis/snapshot",
+    data: { className: query.className, columns, filters: table.filters.filter((item) => item.field !== "company"), sort: table.sort },
   });
 };

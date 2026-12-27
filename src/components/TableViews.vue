@@ -1,5 +1,6 @@
 <template>
   <section class="views" aria-label="个人业务视图">
+    <slot />
     <template v-if="workspace">
       <el-button size="small" :disabled="busy" @click="open">个人视图（{{ workspace.items.length }}）</el-button>
       <el-button v-for="item in shortcuts" :key="item.id" size="small" plain :disabled="busy" @click="use(item)">

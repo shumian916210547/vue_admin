@@ -192,3 +192,5 @@ npm audit
 [建表草稿](docs/SYSTEM_USAGE.md) 支持业务模板、表格粘贴、字段结构复用、JSON 草稿与提交前预检。使用配套 API 的预检接口。首次使用示例见 [物料台账](docs/MATERIAL_QUICKSTART.md)。
 
 企业管理员可从首页按需检查建表、菜单、岗位和成员配置，参考[企业配置检查](docs/SYSTEM_USAGE.md#首页的企业配置检查)。
+
+[数据核对](docs/SYSTEM_USAGE.md#从动态表格核对业务数据)支持按已提交条件查看统计、质量问题和记录差异。
