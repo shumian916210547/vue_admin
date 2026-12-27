@@ -492,7 +492,7 @@ const handleOk = async (arg, options = {}) => {
   } catch (error) {
     if (disposed) return;
     if (props.personalViews) notice.value = writeMessage(error);
-    if (props.personalViews && formModal.type === "add" && (!error?.status || error.status >= 500 || error.status === 408)) {
+    if (props.personalViews && formModal.type === "add" && (!error?.status || error.status >= 500 || error.status === 408 || error.code === "AUTH_REPLAY_BLOCKED")) {
       unknownInsert.value = recoveryKeys(arg);
       notice.value = "新增结果未确认，请先核对，避免重复提交";
     } else if (error?.code === "ROW_CHANGED") await editor.value?.checkLatest();
