@@ -39,6 +39,7 @@
         <BoardPanel :fields="fields" :columns="visibleColumns" :query="appliedQuery" :density="appearance?.density"
           :busy="tableLoading" @apply="restoreView" />
         <RecordAnalysis :fields="fields" :columns="visibleColumns" :query="appliedQuery" :busy="tableLoading" />
+        <ReportPanel :fields="fields" :columns="visibleColumns" :query="appliedQuery" :busy="tableLoading" />
         <RecordFolder :fields="fields" :columns="visibleColumns" :query="appliedQuery" :busy="tableLoading" :rows="tableData" />
         <ReviewPanel :query="appliedQuery" :busy="tableLoading" :rows="tableData" :columns="visibleColumns" />
         <IntakePanel :query="appliedQuery" :busy="tableLoading" @changed="loadData(queryState)" />
@@ -93,6 +94,7 @@ import BoardPanel from "@/components/BoardPanel.vue";
 import ReviewPanel from "@/components/ReviewPanel.vue";
 import IntakePanel from "@/components/IntakePanel.vue";
 import RecordAnalysis from "@/components/RecordAnalysis.vue";
+import ReportPanel from "@/components/ReportPanel.vue";
 import CommonTable from "@/components/CommonTable.vue";
 import CommonForm from "@/components/CommonForm.vue";
 import CommonPreview from "@/components/commonPreview.vue";
