@@ -511,3 +511,17 @@ console.log("PASS 不接受数组型字段类型和超出 UTF-8 字节限制的 
   assert(!JSON.stringify(diff).includes("私密"));
   console.log("PASS 视图对照忽略清单顺序，辨认零与否、列增减、排序和卡片差异且不输出条件值");
 }
+
+{
+  const { incoming, compareTables, indexFields } = loadSource("service/schemaCatalog.js",{});
+  const tables = [
+    { key:"Origin", fields:[{key:"owner",target:"Origin",label:"本表"},{key:"next",target:"Batch",label:"相邻表"}] },
+    { key:"Batch", fields:[{key:"owner",target:"Origin",label:"上游表"}] },
+    { key:"Stage", fields:[{key:"source",target:"Batch",label:"批次",required:true,disabled:true}] },
+  ];
+  assert.deepEqual(incoming(tables,"Origin").map(row => row.depth),[1,1,2,2]);
+  assert.deepEqual(compareTables(tables[0],tables[0]),[]);
+  assert.deepEqual(indexFields(tables).at(-1).hints,["必填但禁用"]);
+  assert.deepEqual(incoming(tables,"Stage"),[]);
+  console.log("PASS 字段目录自引用和环不重复遍历，与自身比较无差异，必填禁用可定位");
+}
