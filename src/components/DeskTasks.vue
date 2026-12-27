@@ -5,6 +5,7 @@
       <div class="desk__buttons">
         <el-button :loading="busy" size="small" @click="sync()">刷新工作台</el-button>
         <el-button v-if="state?.checklistSupport" size="small" :disabled="busy" @click="lists = true">清单模板</el-button>
+        <el-button v-if="state?.capacity" size="small" :disabled="busy" @click="loadOpen = true">工时安排</el-button>
         <el-button v-if="state?.planning" size="small" :disabled="busy" @click="planning = true">个人排期</el-button>
         <el-button type="primary" :disabled="!state || busy" size="small" @click="edit()">添加待办</el-button>
       </div>
@@ -63,6 +64,7 @@
       </div>
     </template>
     <DeskChecklists v-if="lists" :today="today" @close="lists = false" />
+    <DeskLoad v-if="loadOpen" :today="today" @close="loadOpen = false" />
     <DeskAgenda v-if="planning" :today="today" @close="planning = false" />
     <el-dialog v-model="editing" :title="draft.id ? '编辑待办' : '添加待办'" width="min(480px, 94vw)" append-to-body destroy-on-close>
       <el-form label-position="top" @submit.prevent="save">
@@ -112,6 +114,8 @@ import { taskList } from "@/service/desk";
 
 const DeskChecklists = defineAsyncComponent(() => import("@/components/DeskChecklists.vue"));
 const lists = ref(false);
+const DeskLoad = defineAsyncComponent(() => import("@/components/DeskLoad.vue"));
+const loadOpen = ref(false);
 const DeskAgenda = defineAsyncComponent(() => import("@/components/DeskAgenda.vue"));
 const planning = ref(false);
 const props = defineProps({ now: { type: Date, required: true } });
