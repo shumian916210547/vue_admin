@@ -1,0 +1,275 @@
+<template>
+  <el-button size="small" :disabled="!query || busy" @click="open">业务复核</el-button>
+  <el-dialog v-model="shown" title="业务复核" append-to-body destroy-on-close width="min(800px, 96vw)" top="5vh"
+    :show-close="!working" :close-on-press-escape="!working" :close-on-click-modal="false" @closed="clear">
+    <section class="review" :aria-busy="working">
+      <nav v-if="info" class="review__bar">
+        <el-button v-for="[key,label] in tabs" :key="key" :disabled="working" size="small"
+          :type="tab === key ? 'primary' : 'default'" @click="choose(key)">{{ label }}</el-button>
+      </nav>
+      <p v-if="failure" role="alert">{{ failure }} <el-button v-if="!info" @click="open">重新读取</el-button></p>
+      <fieldset v-if="info" :disabled="working">
+        <template v-if="tab === 'configure'">
+          <h3>开放范围与时限</h3>
+          <p>开启后，有本表查看权限的成员可就自己能读取的记录提交说明，由另一位企业管理员处理。不会更改业务数据。关闭只停止新申请，不撤销在办单。</p>
+          <label><input v-model="settings.enabled" type="checkbox"> 开放本表送审</label>
+          <label>新申请时限（小时）<input v-model.number="settings.hours" type="number" min="1" max="720"></label>
+          <p>到期后只提示逾期，不自动决定。当前配置版本 {{ info.policy.revision }}。</p>
+          <el-button size="small" type="primary" @click="save">保存复核设置</el-button>
+        </template>
+        <template v-else-if="tab === 'submit'">
+          <p>从当前页选行，核对最新记录和版本。限 {{ info.policy.hours }} 小时处理。每人每条记录只能有一个待处理申请。</p>
+          <div class="review__bar">
+            <label>当前页记录
+              <select v-model="rowId" aria-label="当前页记录" @change="preview">
+                <option value="">请选择</option>
+                <option v-for="(row,i) in rows" :key="row.objectId" :value="row.objectId">第 {{ i + 1 }} 行 · {{ describe(row) }}</option>
+              </select>
+            </label>
+            <label>复核主题<select v-model="topic" aria-label="复核主题">
+              <option v-for="[value,name] in topics" :key="value" :value="value">{{ name }}</option>
+            </select></label>
+          </div>
+          <p v-if="!rows.length">本页没有可选数据。请回到列表调整筛选。</p>
+        </template>
+        <template v-else-if="item">
+          <el-button size="small" @click="back">返回清单</el-button>
+          <h3>{{ labels[item.topic] }} · {{ labels[item.state] }}</h3>
+          <p>单号 {{ item.id }}</p>
+          <p>申请于 {{ time(item.created_at) }} · 截止 {{ time(item.deadline) }}</p>
+          <p v-if="info.admin">申请人标识 {{ item.applicant }} <span v-if="item.closer"> · 处理人标识 {{ item.closer }}</span></p>
+          <p>申请说明 · {{ item.reason }}</p>
+          <p v-if="item.conclusion">处理说明 · {{ item.conclusion }} · {{ time(item.closed_at) }}</p>
+          <p v-if="item.changed" role="alert">原记录在送审后发生变更。仅展示最新值，不可按旧版本同意。</p>
+          <p v-if="item.mine && info.admin && item.state === 'pending'">请由其他管理员处理。不能审批本人申请。</p>
+        </template>
+        <template v-else>
+          <p v-if="!info.policy.enabled">本表未开放新申请，已有单据仍可处理。</p>
+          <div class="review__bar">
+            <label>状态<select v-model="filters.state" aria-label="筛选状态">
+              <option value="">全部</option>
+              <option v-for="value in states" :key="value" :value="value">{{ labels[value] }}</option>
+            </select></label>
+            <label>主题<select v-model="filters.topic" aria-label="筛选主题">
+              <option value="">全部</option>
+              <option v-for="[key,name] in topics" :key="key" :value="key">{{ name }}</option>
+            </select></label>
+            <label>自（UTC）<input type="date" v-model="filters.from"></label>
+            <label>至（UTC）<input type="date" v-model="filters.to"></label>
+            <el-button size="small" type="primary" @click="reload">查询清单</el-button>
+            <el-button size="small" @click="choose(tab)">恢复默认</el-button>
+          </div>
+          <p v-if="dirty">筛选尚未应用，请先查询清单。</p>
+          <template v-else-if="report">
+            <section class="review__summary" role="status">
+              <span>匹配 {{ report.items.length }} 项</span>
+              <span v-if="tab === 'inbox'">其中未读 {{ stats.unread }}</span>
+              <template v-else-if="tab !== 'audit'">
+                <span>待处理 {{ stats.pending }}</span><span>逾期 {{ stats.overdue }}</span>
+                <span v-if="stats.average !== null">已处理平均用时 {{ stats.average }} 分钟</span>
+              </template>
+              <span v-else>本表复核事件，按发生时间倒序</span>
+            </section>
+            <div class="review__bar">
+              <el-input v-model="keyword" size="small" placeholder="查单号、操作人或说明" clearable />
+              <label v-if="tab === 'queue' || tab === 'mine'"><input type="checkbox" v-model="urgent"> 只看逾期</label>
+              <el-button v-if="tab === 'audit'" :disabled="!listed.length" size="small" @click="download">下载事件记录</el-button>
+            </div>
+            <p v-if="!listed.length">当前条件下暂无记录。可调整状态、主题或日期。</p>
+            <article v-for="row in listed.slice((page-1)*6,page*6)" :key="row.serial_no || row.id">
+              <div class="review__bar">
+                <strong>{{ labels[row.kind || row.state] }}</strong>
+                <strong v-if="row.mail">{{ labels[row.mail] }}</strong>
+                <span v-if="row.topic">{{ labels[row.topic] }}</span>
+                <span>{{ time(row.happened_at || row.sent_at || row.created_at) }}</span>
+                <span v-if="late(row, report.asOf)" class="review__late">已逾期</span>
+              </div>
+              <p>{{ row.detail || (row.mail ? row.conclusion : row.reason) }}</p>
+              <small v-if="row.id">单号 {{ row.id }}</small>
+              <small v-if="row.actor"> · 操作人 {{ row.actor }}</small>
+              <small v-if="row.state === 'pending'"> · 截止 {{ time(row.deadline) }}</small>
+              <div v-if="row.id" class="review__bar">
+                <el-button size="small" @click="inspect(row)">查看申请</el-button>
+                <template v-if="row.mail">
+                  <el-button v-if="row.mail !== 'read'" size="small" @click="mark(row,'read')">{{ row.mail === 'archived' ? '恢复到已读' : '标为已读' }}</el-button>
+                  <el-button v-if="row.mail === 'read'" size="small" @click="mark(row,'new')">标为未读</el-button>
+                  <el-button v-if="row.mail !== 'archived'" size="small" @click="mark(row,'archived')">归档消息</el-button>
+                </template>
+              </div>
+            </article>
+            <el-pagination v-if="listed.length > 6" v-model:current-page="page" :total="listed.length" :page-size="6" :pager-count="5" size="small" layout="prev, pager, next" />
+          </template>
+        </template>
+        <template v-if="source">
+          <p>当前记录 · {{ source.version }} · 最多显示 24 个基础字段</p>
+          <dl><div v-for="field in source.values" :key="field.key"><dt>{{ field.label }}</dt><dd>{{ field.text || '（空）' }}{{ field.cut ? '…（已截断）' : '' }}</dd></div></dl>
+          <template v-if="tab === 'submit' || item?.state === 'pending'">
+            <el-input v-model="note" type="textarea" :rows="2" aria-label="复核说明" maxlength="320" show-word-limit placeholder="填写原因或结论，避免录入敏感信息" />
+            <div class="review__bar">
+              <el-button v-if="tab === 'submit'" size="small" type="primary" :disabled="!note.trim()" @click="decide('submit')">提交复核</el-button>
+              <el-button v-else-if="item.mine" size="small" :disabled="!note.trim()" @click="decide('withdrawn')">撤回申请</el-button>
+              <template v-else-if="info.admin">
+                <el-button type="primary" size="small" :disabled="item.changed || !note.trim()" @click="decide('approved')">同意复核</el-button>
+                <el-button size="small" :disabled="!note.trim()" @click="decide('returned')">退回申请</el-button>
+              </template>
+            </div>
+          </template>
+        </template>
+      </fieldset>
+      <p role="status" v-if="working">正在核对权限和数据…</p>
+    </section>
+  </el-dialog>
+</template>
+
+<script setup>
+import { computed, ref, watch } from "vue";
+import { ElMessageBox, ElMessage } from "element-plus";
+import { request } from "@/service/api-client";
+import { CsvSheet } from "@/utils/csv";
+import { late, selectRows, summary } from "@/utils/review.mjs";
+
+const props = defineProps({ query: Object, busy: Boolean, rows: Array, columns: Array });
+const topics = [["accuracy", "数值核对"], ["missing", "信息缺失"], ["duplicate", "疑似重复"], ["other", "其他"]];
+const labels = { ...Object.fromEntries(topics), pending: "待处理", approved: "已同意", returned: "已退回", withdrawn: "已撤回",
+  opened: "发起申请", enabled: "开放送审", disabled: "停止送审", new: "未读", read: "已读", archived: "已归档" };
+const shown = ref(false), info = ref(null), settings = ref({}), working = ref(false), failure = ref("");
+const note = ref(""), rowId = ref(""), topic = ref("accuracy"), item = ref(null), source = ref(null);
+const report = ref(null), tab = ref(""), keyword = ref(""), filters = ref({}), applied = ref(""), urgent = ref(false), page = ref(1);
+const tabs = computed(() => [
+  ...(info.value.policy.enabled ? [["submit", "发起复核"]] : []), ["mine", "我的申请"], ["inbox", "收件箱"],
+  ...(info.value.admin ? [["queue", "待我处理"], ["audit", "复核事件"], ["configure", "设置"]] : []),
+]);
+const states = computed(() => tab.value === "audit" ? ["enabled", "disabled", "opened", "withdrawn", "approved", "returned"] :
+  tab.value === "inbox" ? ["new", "read", "archived"] : ["pending", "withdrawn", "approved", "returned"]);
+const dirty = computed(() => report.value && JSON.stringify(filters.value) !== applied.value);
+const listed = computed(() => report.value ? selectRows(report.value, keyword.value, urgent.value) : []);
+const stats = computed(() => summary(report.value));
+watch([keyword, urgent], () => { page.value = 1; });
+
+/** @param {string} value 时间戳。 @returns {string} 按当前浏览器时区显示。 */
+function time(value) { return new Date(value).toLocaleString("zh-CN", { hour12: false }); }
+/** @param {object} row 本页列表行。 @returns {string} 只用当前可见的首个基础值作为提示，未配置时显示标识。 */
+function describe(row) {
+  const value = props.columns.map((col) => row[col.dataIndex]).find((v) => ["string", "number"].includes(typeof v));
+  return String(value ?? row.objectId).slice(0, 40);
+}
+/** @param {string} action 受控操作名。 @param {object} [data] 参数。 @returns {Promise<object>} 仅同源 BFF，不将访问凭证写入业务体。 */
+function send(action, data = {}) {
+  return request({ method: "POST", url: "/review", data: { ...data, action, className: props.query.className } });
+}
+/** @param {Function} job 串行执行的请求。 @returns {Promise<void>} 失败保留当前输入，不盲目重发。 */
+async function run(job) {
+  if (working.value) return;
+  working.value = true;
+  failure.value = "";
+  try { await job(); }
+  catch (error) {
+    failure.value = [400, 422, 409].includes(error.status) ? error.message : "无法确认结果，请核对权限、版本、迁移和原记录后刷新。";
+  } finally { working.value = false; }
+}
+/** @returns {void} 清除当前单据信息，不改动筛选。 */
+function back() { item.value = source.value = null; note.value = failure.value = ""; }
+/** @returns {void} 销毁工作区中的临时数据，后续重新拉取。 */
+function clear() { back(); report.value = info.value = null; keyword.value = rowId.value = ""; filters.value = {}; }
+/** @returns {Promise<void>} 封存当前查询条件，仅展示服务器成功返回的本次结果。 */
+async function load() {
+  report.value = null;
+  const key = JSON.stringify(filters.value);
+  const result = await send(tab.value, filters.value);
+  if (!Array.isArray(result?.items)) throw new Error("unsupported");
+  report.value = result;
+  applied.value = key;
+  page.value = 1;
+}
+/** @returns {void} 重查指定条件。 */
+function reload() { run(load); }
+/** @param {string} key 页面内工作区。 @returns {Promise<void>} 切换后重置草稿和结果，收件箱默认查询未读。 */
+async function switchTab(key) {
+  back();
+  tab.value = key;
+  rowId.value = keyword.value = "";
+  topic.value = "accuracy";
+  urgent.value = false;
+  report.value = null;
+  settings.value = { ...info.value.policy };
+  filters.value = { state: key === "inbox" ? "new" : key === "queue" ? "pending" : "", topic: "", from: "", to: "" };
+  if (!["configure", "submit"].includes(key)) await load();
+}
+/** @param {string} key 目标页。 @returns {void} 仅在无待处理请求时切换。 */
+function choose(key) { run(() => switchTab(key)); }
+/** @returns {void} 打开时读取管理员配置和本人队列。 */
+function open() {
+  shown.value = true;
+  run(async () => {
+    const data = await send("info");
+    if (!data?.policy) throw new Error("unsupported");
+    info.value = data;
+    await switchTab(data.admin ? "queue" : "mine");
+  });
+}
+/** @returns {void} 按原记录动态读取送审版本。 */
+function preview() {
+  source.value = null;
+  note.value = "";
+  if (rowId.value) run(async () => { source.value = await send("source", { rowId: rowId.value }); });
+}
+/** @param {object} row 已授权申请。 @returns {void} 查看实时业务行与申请时刻，隐藏已失效数据。 */
+function inspect(row) {
+  run(async () => {
+    item.value = await send("detail", { id: row.id });
+    source.value = item.value.source;
+  });
+}
+/** @param {object} row 本人通知。 @param {string} state 目标状态。 @returns {void} 仅修改本人通知状态并重新加载。 */
+function mark(row, state) {
+  run(async () => { await send("mark", { id: row.id, revision: row.revision, state }); await load(); });
+}
+/** @param {string} message 操作提示。 @returns {Promise<boolean>} 明确确认后才提交。 */
+async function confirm(message) {
+  try { await ElMessageBox.confirm(message, "请确认", { confirmButtonText: "确认操作", cancelButtonText: "返回" }); return true; }
+  catch { return false; }
+}
+/** @returns {Promise<void>} 管理员保存开关与整小时时限；并发变更要求重读。 */
+async function save() {
+  if (!await confirm("更改本表复核设置？既有申请不受影响。")) return;
+  run(async () => {
+    info.value.policy = await send("configure", settings.value);
+    settings.value = { ...info.value.policy };
+    ElMessage.success("复核设置已更新");
+  });
+}
+/** @param {string} action 申请、同意、退回或撤回。 @returns {Promise<void>} 提交当前版本与说明，成功后返回队列。 */
+async function decide(action) {
+  const verb = { submit: "提交", withdrawn: "撤回", approved: "同意", returned: "退回" }[action];
+  if (!await confirm("确认" + verb + "这项复核？只记录申请或结论，不会修改业务数据。")) return;
+  run(async () => {
+    await send(action, { id: item.value?.id, version: source.value.version, text: note.value, topic: topic.value,
+      rowId: rowId.value, revision: info.value.policy.revision });
+    ElMessage.success("已" + verb);
+    await switchTab(action === "submit" ? "mine" : tab.value);
+  });
+}
+/** @returns {void} 按当前已筛选的复核事件导出，使用统一公式注入防护，无业务快照。 */
+function download() {
+  new CsvSheet(["序号", "单号", "UTC 时间", "动作", "操作人标识", "主题", "说明"],
+    listed.value.map((r) => [r.serial_no, r.id || "", r.happened_at, labels[r.kind], r.actor, labels[r.topic] || "", r.detail])).download("复核事件.csv");
+}
+</script>
+
+<style scoped lang="scss">
+.review { max-height: 74vh; overflow-y: auto; color: var(--app-ink); line-height: 1.6; overflow-wrap: anywhere; }
+.review__bar, .review__summary { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-block: 8px; }
+.review__summary { padding: 10px; background: var(--app-surface); border: 1px solid var(--app-border-soft); border-radius: 8px; }
+.review__bar :deep(.el-button) { margin-left: 0; }
+.review__bar :deep(.el-input) { max-width: 200px; }
+.review [role="alert"], .review__late { color: var(--el-color-danger); }
+.review label { display: block; max-width: 100%; }
+.review input, .review select { max-width: 100%; border: 1px solid var(--app-border-soft); padding: 6px; border-radius: 6px; background: var(--app-surface); color: var(--app-ink); }
+.review fieldset { border: none; min-width: 0; padding: 0; margin: 0; }
+.review fieldset:disabled { pointer-events: none; }
+.review article { padding: 10px 0; border-bottom: 1px solid var(--app-border-soft); }
+.review p { margin-block: 6px; }
+.review dl { display: grid; gap: 6px; grid-template-columns: repeat(auto-fit,minmax(145px,1fr)); }
+.review dt, .review small { color: var(--app-muted); }
+.review dd { margin: 0; }
+</style>
