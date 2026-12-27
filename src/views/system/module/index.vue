@@ -9,6 +9,7 @@
             <p>维护后台菜单模块及其子路由，路由可关联到已配置的数据表页面或组件。</p>
           </div>
         </header>
+      <SetupBar ref="guide" />
       </template>
       <!-- 路由列表 -->
       <template #innerContainer="{ record }">
@@ -71,6 +72,8 @@
 </template>
 
 <script setup>
+import SetupBar from "@/components/SetupBar.vue";
+const guide = ref(null);
 import CommonPage from "@/components/CommonPage.vue";
 import { reactive, ref, watch } from "vue";
 import moment from "moment";
