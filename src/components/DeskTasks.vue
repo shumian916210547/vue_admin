@@ -59,6 +59,8 @@
       <p v-if="(word || narrow) && !filtered.length && !review.error" class="desk__empty">当前分类没有匹配项，请调整关键词或条件。</p>
       <p v-else-if="review.error" class="desk__empty">补齐条件后可继续核对。</p>
       <p v-else-if="!filtered.length" class="desk__empty">{{ filter === "open" ? "没有未完成事项。可添加待办，关联下次要处理的页面。" : "此分类暂无事项。" }}</p>
+      <el-button v-if="state.taskBatch && filtered.length" :disabled="busy" size="small" @click="batch = true">批量整理</el-button>
+      <DeskBatch v-if="batch" :items="filtered" :completed="filter === 'done'" @close="batch = false" @applied="applied" />
       <article v-for="item in visible" :key="item.id" class="desk__row">
         <el-checkbox :model-value="item.done" :aria-label="(item.done ? '重新打开' : '完成') + item.title"
           :disabled="busy" @change="sync({ action: 'finish', id: item.id, enabled: $event })" />
@@ -144,12 +146,19 @@
 
 <script setup>
 import { computed, defineAsyncComponent, inject, ref, watch } from "vue";
-import { ElMessageBox } from "element-plus";
+import { ElMessageBox, ElNotification } from "element-plus";
 import { Mixins } from "@/mixins";
 import { taskCounts, reconcile } from "@/utils/schedule.mjs";
 import { taskCriteria, taskReview } from "@/utils/task-filter.mjs";
 import { taskList } from "@/service/desk";
 
+const DeskBatch = defineAsyncComponent(() => import("@/components/DeskBatch.vue"));
+const batch = ref(false);
+/** @param {number} count 已确认修改的事项数。@returns {void} 保持现有筛选，只在服务端成功后通知。 */
+function applied(count) {
+  batch.value = false;
+  ElNotification.success({ title: "个人待办", message: "已处理 " + count + " 项，当前筛选仍保留" });
+}
 const DeskChecklists = defineAsyncComponent(() => import("@/components/DeskChecklists.vue"));
 const lists = ref(false);
 const DeskLoad = defineAsyncComponent(() => import("@/components/DeskLoad.vue"));
@@ -176,6 +185,7 @@ const tasks = computed(() => state.value?.tasks || []);
 const counts = computed(() => taskCounts(tasks.value, today.value));
 // 保存返回或手动刷新均更新快照。失权、他端移除后关闭草稿。冲突刷新不能让旧字段覆盖刚读到的修改。
 watch([state, denied], ([data, blocked]) => {
+  if (!data || blocked) batch.value = false;
   if (!editing.value || !draft.value.id || (!data && !blocked)) return;
   const remote = data?.tasks.find((row) => row.id === draft.value.id);
   if (!remote) {
