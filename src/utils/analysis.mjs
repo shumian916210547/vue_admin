@@ -4,8 +4,8 @@ export const missing = (value) => value == null || (typeof value === "string" &&
 /** @param {unknown} value 已校验的标量。 @returns {string} 可读值，日期保持 ISO 时区标记。 */
 export const display = (value) => missing(value) ? "（空）" : typeof value === "boolean" ? (value ? "是" : "否") : String(value);
 
-/** @param {number} value 浮点计算结果。 @returns {string} 展示最多六位小数，避免溢出显示为有效数字。 */
-const format = (value) => Number.isFinite(value) ? String(Number(value.toFixed(6))) : "超出范围";
+/** @param {number} value 浮点计算结果。 @returns {string} 汇总通常显示六位小数，极小非零保留有效数字，溢出单独说明。 */
+const format = (value) => Number.isFinite(value) ? String(value && Math.abs(value)<0.000001 ? Number(value.toPrecision(10)) : Number(value.toFixed(6))) : "超出范围";
 
 /**
  * @param {Array<Array<unknown>>} rows 已授权的行数组。 @param {number} key 数值列序号。
@@ -50,6 +50,7 @@ export function evaluate({ rows, columns, mode, dimension, measure, second, peri
   const empty = (hint) => ({ headers: [], items: [], hint });
   const item = (cells, origin) => ({ cells, source: origin });
   const numbers = columns.map((field, index) => field.type === "Number" ? index : -1).filter((key) => key >= 0);
+  if (!rows.length) return empty("没有可核对的记录。");
   if (mode === "summary") {
     if (!numbers.length) return empty("当前可见列没有数值字段。");
     return { headers: ["字段", "有效数", "合计", "平均", "中位数", "最小", "最大"],

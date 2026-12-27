@@ -43,3 +43,32 @@ assert.equal(compare("A\t1\nA\t2").items[1].cells[1], "重复标识，请核实"
 for (const input of ["A\t0\nB\t=2", " A\t1", "A\t1\t2", "A\t1\n".repeat(501)]) assert(compare(input).hint);
 assert(compare("A\t1", "-1").hint);
 console.log("PASS 只读清单对账，双向缺失、重复与容差、超量和格式拒绝");
+
+import { diagnose } from "../src/utils/diagnose.mjs";
+const cases = [
+  ["Ａ", 0, false, "2026-11-30T23:58:00.000Z"], ["a", 1, false, "2026-12-30T22:00:00.000Z"],
+  ["Ａ", 2, true, "2026-12-24T09:00:00.000Z"], ["Ａ", 3, true, "2026-12-31T00:00:00.000Z"],
+  ["x\u200b", 100, null, "2027-01-01T00:00:00.000Z"], [" ", null, false, null],
+];
+const verify = (check, extra = {}) => diagnose({ rows: cases, check, columns: ["String", "Number", "Boolean", "Date"]
+  .map((type) => ({ type, title: type })), checkedAt: "2026-12-31T00:00:01.000Z", dimension: 0, second: 2, measure: 1,
+  keys: [0,1,2,3], ...extra });
+assert.deepEqual(verify("variants").items[0].cells, ["a", 2, 4]);
+assert.deepEqual(verify("invisible").items[0].cells, [5, 1, "U+200B"]);
+assert.deepEqual(verify("missing").items.map((v) => v.cells[0]), [6,5]);
+assert.deepEqual(verify("link").items[0].cells, ["Ａ", 2, 3]);
+assert(verify("link", { second: 0 }).hint);
+assert(verify("age").hint);
+assert.deepEqual(verify("age", { dimension: 3 }).items.map((v) => v.cells),
+  [["未来",1],["当日",1],["1–7 天",2],["31–90 天",1],["缺失",1]]);
+assert.equal(verify("share").items.at(-1).cells[3], "100.00%");
+for (const value of [0,-1,null]) assert(verify("share", { rows: [["A", value]] }).hint);
+assert.deepEqual(verify("spread").items[0].cells, ["Number", 5, "0.4", "1", "2", "3", "61.2"]);
+assert.deepEqual(verify("outliers").items[0].cells, [5,100,"偏高","-2","6"]);
+assert(verify("outliers", { rows: cases.slice(0,3) }).hint);
+assert(!verify("outliers", { rows: Array(500).fill(["x", 0]) }).items.length);
+assert(verify("outliers", { rows: [-1e308, -1e308, 1e308, 1e308].map((v) => ["x", v]) }).hint);
+assert.equal(summary([[0.0000004]], 0)[1], "4e-7");
+assert.equal(summary([[-0.0000004]], 0)[3], "-4e-7");
+assert(evaluate({ rows: [], columns, mode: "missing" }).hint);
+console.log("PASS 写法和不可见字符、标识映射、真假与零、缺项、UTC 跨年分段、集中度、分位、界外、微小非零和空快照");

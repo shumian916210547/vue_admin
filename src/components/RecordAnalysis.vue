@@ -4,19 +4,62 @@
     <section class="check" :aria-busy="loading">
       <div class="check__bar">
         <strong v-if="snapshot">本次查询共 {{ rows.length }} 条 · {{ columns.length }} 列</strong>
-        <el-button size="small" :loading="loading" @click="refresh">重新读取</el-button>
-        <el-button v-if="rows.length" size="small" :disabled="!result.items.length" @click="download">导出核对结果</el-button>
+        <el-button size="small" :disabled="loading" @click="pickFields">选择核对列</el-button>
+        <el-button size="small" :loading="loading" :disabled="choosing" @click="refresh">重新读取</el-button>
+        <el-button v-if="rows.length && !choosing" size="small" :disabled="!result.items.length" @click="download">导出核对结果</el-button>
       </div>
       <p>按最后一次成功提交的条件重新读取全部匹配行，限 500 行、24 个当前可见的文本、数值、日期或是非字段。不包含指针和未提交输入。</p>
+      <section v-if="choosing" class="check__select">
+        <p>只选择本次核对需要的字段，最多 24 列。应用后清除旧结果、行选择和粘贴的对账清单。个人视图不变。</p>
+        <div class="check__bar">
+          <el-button size="small" @click="chosenFields = []">清空核对列</el-button>
+          <el-button size="small" type="primary" :disabled="loading || !chosenFields.length" @click="applyFields">读取所选 {{ chosenFields.length }} 列</el-button>
+          <el-button v-if="snapshot" size="small" @click="choosing = false">返回原结果</el-button>
+        </div>
+        <div class="check__pick">
+          <label v-for="field in fieldsShown" :key="field.key">
+            <input type="checkbox" :value="field.key" v-model="chosenFields" :disabled="chosenFields.length >= 24 && !chosenFields.includes(field.key)">
+            {{ field.title }} · {{ field.key }}
+          </label>
+        </div>
+      </section>
       <p v-if="error" role="alert">{{ error }}</p>
       <p v-else-if="snapshot && !rows.length" role="status">当前条件没有匹配记录，可返回列表调整筛选。</p>
-      <template v-if="rows.length">
+      <template v-if="rows.length && !choosing">
         <div class="check__bar">
           <el-button v-for="[id, name] in Object.entries(modes)" :key="id" :type="state.mode === id ? 'primary' : 'default'"
             size="small" :aria-pressed="state.mode === id" @click="select(id)">{{ name }}</el-button>
         </div>
         <p>{{ descriptions[state.mode] }}</p>
         <div class="check__bar">
+          <template v-if="state.mode === 'diagnose'">
+            <label>检查方式
+              <select v-model="state.check" aria-label="专项检查方式" @change="select('diagnose')">
+                <option v-for="(label, id) in checks" :key="id" :value="id">{{ label }}</option>
+              </select>
+            </label>
+            <label v-if="['link','age','share','variants','invisible'].includes(state.check)">依据列
+              <select v-model="state.dimension" aria-label="依据列">
+                <option v-for="field in dimensions" :key="field.key" :value="field.index">{{ field.title }}</option>
+              </select>
+            </label>
+            <label v-if="state.check === 'link'">对应列
+              <select v-model="state.second" aria-label="对应列">
+                <option v-for="field in columns" :key="field.key" :value="field.index">{{ field.title }}</option>
+              </select>
+            </label>
+            <label v-if="['share','outliers','spread'].includes(state.check)">数值列
+              <select v-model="state.measure" aria-label="数值列">
+                <option v-for="field in measures" :key="field.key" :value="field.index">{{ field.title }}</option>
+              </select>
+            </label>
+            <div v-if="state.check === 'missing'" class="check__pick">
+              <label v-for="field in columns" :key="field.key">
+                <input v-model="state.required" type="checkbox" :value="field.index">{{ field.title }}
+              </label>
+            </div>
+            <p>{{ guide[state.check] }}</p>
+          </template>
           <label v-if="['group', 'pivot', 'time', 'checklist'].includes(state.mode)">{{ state.mode === "time" ? "日期字段" : state.mode === "checklist" ? "标识字段" : "分组字段" }}
             <select v-model="state.dimension">
               <option v-for="field in dimensions" :key="field.key" :value="field.index">{{ field.title }}</option>
@@ -61,6 +104,10 @@
             <el-button size="small" @click="state.pasted = ''">清空实测清单</el-button>
           </template>
         </div>
+        <div v-if="raw.items.length" class="check__bar">
+          <el-input v-model="find" clearable placeholder="筛选结果" aria-label="筛选核对结果" maxlength="100" />
+          <span role="status">匹配 {{ result.items.length }} / {{ raw.items.length }} 项，导出全部匹配项</span>
+        </div>
         <p v-if="result.hint" role="status">{{ result.hint }}</p>
         <p v-else-if="!result.items.length" role="status">没有符合本项核对条件的结果。</p>
         <template v-else>
@@ -75,7 +122,7 @@
           <el-pagination v-if="result.items.length > 10" v-model:current-page="page" small layout="prev, pager, next"
             :pager-count="5" :page-size="10" :total="result.items.length" />
         </template>
-        <p>读取于 {{ new Date(snapshot.checkedAt).toLocaleString() }}。数值采用浮点运算，汇总最多显示六位小数。行号仅用于当前快照。</p>
+        <p>读取于 {{ new Date(snapshot.checkedAt).toLocaleString() }}。数值采用浮点运算，汇总一般显示至多六位小数，微小数与分位等近似值保留有效数字。行号仅用于当前快照。</p>
         <el-dialog v-model="details" title="来源明细" width="min(820px, 94vw)" append-to-body destroy-on-close>
           <div class="check__scroll" role="region" tabindex="0" aria-label="来源明细表">
             <table><thead><tr><th>行号</th><th v-for="field in columns" :key="field.key">{{ field.title }}</th></tr></thead>
@@ -94,6 +141,7 @@
 <script setup>
 import { computed, reactive, ref, shallowRef, watch } from "vue";
 import { readAnalysis } from "@/service/base.service";
+import { checks, guide, diagnose } from "@/utils/diagnose.mjs";
 import { reconcile } from "@/utils/reconcile.mjs";
 import { display, evaluate } from "@/utils/analysis.mjs";
 import { getExportColumns } from "@/utils/exportColumns";
@@ -102,9 +150,10 @@ import { CsvSheet } from "@/utils/csv";
 const props = defineProps({ fields: Object, columns: Array, query: Object, busy: Boolean });
 const modes = {
   checklist: "清单对账", summary: "数值概览", group: "分组汇总", time: "日期趋势", pivot: "交叉表",
-  missing: "缺失检查", duplicate: "组合判重", range: "阈值检查", compare: "记录对比",
+  diagnose: "专项诊断", missing: "缺失检查", duplicate: "组合判重", range: "阈值检查", compare: "记录对比",
 };
 const descriptions = {
+  diagnose: "使用同一批已读取的记录，只生成待核实的线索。",
   checklist: "从电子表格粘贴两列，按文本唯一标识核对实测数与当前台账。仅在浏览器内计算，不上传、不写回。最多 500 行。",
   summary: "空值不参与合计和平均。可从每个指标查看参与计算的记录。",
   group: "按分组行数从多到少排列。占比以本次查询的全部行数为分母。",
@@ -129,43 +178,67 @@ const needle = ref("");
 const pickPage = ref(1);
 watch(needle, () => { pickPage.value = 1; });
 const detailRows = shallowRef([]);
-const state = reactive({ mode: "summary", dimension: 0, second: 1, measure: -1, keys: [], period: "day", low: "", high: "", chosen: [], pasted: "", differences: true, tolerance: "0", changed: true });
+const find = ref(""), choosing = ref(false), chosenFields = ref([]), projection = ref(null);
+const state = reactive({ check: "link", required: [], mode: "summary", dimension: 0, second: 1, measure: -1, keys: [], period: "day", low: "", high: "", chosen: [], pasted: "", differences: true, tolerance: "0", changed: true });
 const rows = computed(() => snapshot.value?.rows || []);
 const columns = computed(() => snapshot.value?.columns || []);
 const measures = computed(() => columns.value.filter((item) => item.type === "Number"));
 const dimensions = computed(() => {
-  if (state.mode === "time") return columns.value.filter((item) => item.type === "Date");
+  if (state.mode === "diagnose" && ["variants","invisible"].includes(state.check)) return columns.value.filter((item) => item.type === "String");
+  if (state.mode === "time" || (state.mode === "diagnose" && state.check === "age")) return columns.value.filter((item) => item.type === "Date");
   if (state.mode === "checklist") return columns.value.filter((item) => item.type === "String");
   return columns.value;
 });
-const choices = computed(() => state.mode === "compare" ? rows.value.map((row, index) => ({
-  index, label: (index + 1) + " · " + row.map((value) => display(value).slice(0, 32)).join(" / ").slice(0, 140),
-})).filter((choice) => choice.label.toLowerCase().includes(needle.value.toLowerCase())) : []);
-const result = computed(() => {
-  const calculate = state.mode === "checklist" ? reconcile : evaluate;
-  return calculate({ ...state, columns: columns.value, rows: rows.value });
+const choices = computed(() => {
+  if (state.mode !== "compare") return [];
+  const term = needle.value.trim().toLowerCase();
+  return rows.value.flatMap((row, index) => {
+    const names = row.map(display);
+    const excerpt = names.map((v) => v.slice(0, 32)).join(" / ").slice(0, 140);
+    const number = String(index + 1);
+    const match = names.find((v) => v.toLowerCase().includes(term));
+    if (term && !number.includes(term) && match === undefined) return [];
+    const start = Math.max(0, (match?.toLowerCase().indexOf(term) ?? 0) - 8);
+    const label = term && match && !excerpt.toLowerCase().includes(term) ? match.slice(start, start + 140) : excerpt;
+    return [{ index, label: number + " · " + label }];
+  });
 });
+const raw = computed(() => {
+  if (!snapshot.value || !rows.value.length) return { items: [], headers: [] };
+  const data = { ...state, columns: columns.value, rows: rows.value };
+  if (state.mode === "diagnose") return diagnose({ ...data, checkedAt: snapshot.value.checkedAt, keys: state.required });
+  return state.mode === "checklist" ? reconcile(data) : evaluate(data);
+});
+const result = computed(() => {
+  const term = find.value.trim().toLowerCase();
+  if (!term) return raw.value;
+  const items = raw.value.items.filter((row) => row.cells.some((cell) => String(cell).toLowerCase().includes(term)));
+  return { ...raw.value, items, hint: items.length ? "" : "无匹配结果，请修改结果关键词。" };
+});
+watch(find, () => { page.value = 1; });
 const visible = computed(() => result.value.items.slice((page.value - 1) * 10, page.value * 10));
-watch(state, () => { page.value = 1; });
+watch(state, () => { page.value = 1; find.value = ""; });
 let version = 0;
 
 /** @param {string} mode 选定分析方法。 @returns {void} 按字段类型选择合适的初始维度。 */
 function select(mode) {
   state.mode = mode;
   state.dimension = dimensions.value[0]?.index ?? -1;
-  state.second = columns.value[1]?.index ?? -1;
+  state.second = columns.value.find((field) => field.index !== state.dimension)?.index ?? -1;
+  if (mode === "diagnose" && !state.required.length) state.required = columns.value.map((col) => col.index);
+  find.value = "";
   page.value = 1;
 }
 /** @returns {void} 清空原始行、核对输入和明细，忽略已失效的异步结果。 */
 function clear() {
-  needle.value = "";
+  needle.value = find.value = "";
   pickPage.value = 1;
   version++;
   loading.value = false;
   snapshot.value = null;
   details.value = false;
   detailRows.value = [];
-  Object.assign(state, { keys: [], low: "", high: "", chosen: [], pasted: "", differences: true, tolerance: "0", changed: true, period: "day" });
+  Object.assign(state, { check: "link", required: [], keys: [], low: "", high: "", chosen: [], pasted: "", differences: true, tolerance: "0", changed: true, period: "day" });
 }
 /** @returns {Promise<void>} 按提交条件重新鉴权读取，出错不回退旧数据或本页。 */
 async function refresh() {
@@ -174,9 +247,11 @@ async function refresh() {
   loading.value = true;
   error.value = "";
   try {
-    const requested = fieldsShown.value;
+    const requested = fieldsShown.value.filter((item) => !projection.value || projection.value.includes(item.key));
+    if (!requested.length) { error.value = "请重新选择可用列。"; return; }
     if (requested.length > 24) {
-      error.value = "当前可见字段超过 24 列，请在个人视图减少显示列。";
+      error.value = "当前可见字段超过 24 列，请选取部分字段核对。";
+      pickFields();
       return;
     }
     const data = await readAnalysis(props.query, requested.map((item) => item.key));
@@ -193,20 +268,36 @@ async function refresh() {
   }
 }
 /** @returns {void} 明确点击后加载，避免普通查询额外消耗。 */
-function open() { shown.value = true; refresh(); }
+function open() { projection.value = null; choosing.value = false; shown.value = true; refresh(); }
+/** @returns {void} 草稿只含目前可见的列，不保存到本人视图。 */
+function pickFields() {
+  chosenFields.value = projection.value ? [...projection.value] : fieldsShown.value.slice(0,24).map((item) => item.key);
+  choosing.value = true;
+}
+/** @returns {void} 重新读取前清空旧快照，不借用旧有字段值。 */
+function applyFields() {
+  projection.value = [...chosenFields.value];
+  choosing.value = false;
+  refresh();
+}
+// 路由切换或显示列变化时立刻清掉旧快照与来源明细。
+watch(() => [props.query?.className, ...fieldsShown.value.map((field) => field.key)].join("|"), () => {
+  if (shown.value) { clear(); shown.value = false; }
+});
 /** @param {object} row 分组或问题行。 @returns {void} 仅查看当前快照对应记录，不扩大范围。 */
 function drill(row) { detailPage.value = 1; detailRows.value = row.source; details.value = true; }
 /** @returns {void} 仅下载当前方法的结果，不后台附加原始行。 */
 function download() {
-  const context = state.mode === "checklist" ? "容差 " + state.tolerance : state.mode === "range" ? "下限 " + state.low + " 上限 " + state.high :
+  const context = state.mode === "diagnose" ? checks[state.check] : state.mode === "checklist" ? "容差 " + state.tolerance : state.mode === "range" ? "下限 " + state.low + " 上限 " + state.high :
     state.mode === "time" ? (state.period === "month" ? "按月" : "按日") : modes[state.mode];
   new CsvSheet(["读取时间", "核对条件", ...result.value.headers], result.value.items.map((row) =>
-    [snapshot.value.checkedAt, context, ...row.cells])).download(modes[state.mode] + ".csv");
+    [snapshot.value.checkedAt, context + (find.value.trim() ? " · 已筛选" : ""), ...row.cells])).download(modes[state.mode] + ".csv");
 }
 </script>
 
 <style scoped lang="scss">
 .check { max-height: 76vh; overflow-y: auto; color: var(--app-ink); }
+.check__select { padding: 10px; border: 1px solid var(--app-border-soft); border-radius: 8px; overflow-wrap: anywhere; }
 .check p { margin: 10px 0; line-height: 1.6; color: var(--app-muted); }
 .check [role="alert"] { color: var(--el-color-danger); }
 .check__bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
