@@ -94,22 +94,34 @@
                 <template #icon><el-icon><Edit /></el-icon></template>
                 编辑节点
               </el-button>
+              <el-button size="small" v-auth="['permission:query', permissions]" :loading="checking"
+                :disabled="waiting || uncertain" @click="inspect">核对组织引用</el-button>
               <el-popconfirm
                 :key="selectedOrganization.objectId"
                 :title="'确认删除空组织 ' + selectedOrganization.name + '（' + (selectedOrganization.code || selectedOrganization.objectId) + '）？'"
-                :disabled="waiting"
+                :disabled="waiting || locked"
                 confirm-button-text="删除"
                 cancel-button-text="取消"
                 @confirm="handleDeleteOrganization"
               >
                 <template #reference>
-                <el-button size="small" v-auth="['permission:remove', permissions]" type="danger" :loading="waiting">
+                <el-button size="small" v-auth="['permission:remove', permissions]" type="danger" :loading="waiting" :disabled="locked">
                   <template #icon><el-icon><Delete /></el-icon></template>
                   删除空组织
                 </el-button>
                 </template>
               </el-popconfirm>
             </div>
+            <p v-if="uncertain" role="alert">上次删除结果未确认。请刷新组织并核对，不会自动重发。</p>
+            <p v-if="inspectionError" role="alert">{{ inspectionError }}</p>
+            <section v-if="snapshot" class="org-inspection" aria-label="组织引用核对">
+              <strong>{{ selectedOrganization.name }} · 提交删除前仍会重新检查</strong>
+              <p>直属下级 {{ snapshot.childCount }} · 关联成员 {{ snapshot.memberCount }} · 显式授权成员 {{ snapshot.scopeCount }}</p>
+              <p v-if="snapshot.business === null">请先处理下级或成员。业务指针尚未检查。</p>
+              <p v-else-if="snapshot.business">存在业务指针，请联系相关业务管理员核对。</p>
+              <p v-else>本次未发现上述引用。删除后无法在此恢复。</p>
+              <p>含停用成员。关联成员按人去重，可能同时持有显式权限，两项不能相加。</p>
+            </section>
           </template>
           <el-empty v-else description="从左侧选择组织节点，或创建企业根组织" />
         </el-card>
@@ -182,7 +194,7 @@ import {
   Refresh,
   Setting,
 } from "@element-plus/icons-vue";
-import { computed, onMounted, reactive, ref } from "vue";
+import { computed, onMounted, reactive, ref, watch } from "vue";
 import { ElNotification } from "element-plus";
 
 import OrganizationDirectory from "@/components/OrganizationDirectory.vue";
@@ -191,6 +203,7 @@ import {
   createOrganization,
   deleteOrganization,
   getOrganizationDirectory,
+  inspectOrganization,
   updateOrganization,
 } from "@/service/organization.service";
 
@@ -207,8 +220,46 @@ const loadError = ref("");
 const organizations = ref([]);
 const treeMode = ref(false);
 const directory = ref(null);
+const checking = ref(false);
+const uncertain = ref(false);
+const snapshot = ref(null);
+const inspectionError = ref("");
+let generation = 0;
+const locked = computed(() => checking.value || uncertain.value || !!inspectionError.value ||
+  (snapshot.value && snapshot.value.business !== false));
+
+/** @returns {void} 令在途读取失效，不把旧节点的结果套给新选择。 */
+function discardInspection() {
+  generation++;
+  checking.value = false;
+  inspectionError.value = "";
+  snapshot.value = null;
+}
+
+/** @returns {Promise<void>} 核对单个已选组织。异常不展示旧结果，保留刷新和重试入口。 */
+async function inspect() {
+  if (checking.value || loading.value || !selectedOrganization.value || uncertain.value) return;
+  discardInspection();
+  const key = generation;
+  const id = selectedOrganizationId.value;
+  checking.value = true;
+  try {
+    const result = await inspectOrganization(id);
+    if (key !== generation || id !== selectedOrganizationId.value) return;
+    if (![result.childCount, result.memberCount, result.scopeCount].every(n => Number.isSafeInteger(n) && n >= 0) ||
+        ![true, false, null].includes(result.business) ||
+        (result.business === false && (result.childCount || result.memberCount || result.scopeCount))) throw new Error();
+    snapshot.value = result;
+  } catch {
+    if (key === generation) inspectionError.value = "引用未确认，请重试并检查服务版本。";
+  } finally {
+    if (key === generation) checking.value = false;
+  }
+}
+
 const waiting = ref(false);
 const selectedOrganizationId = ref("");
+watch(selectedOrganizationId, discardInspection);
 const organizationFormRef = ref();
 const organizationModal = reactive({ visible: false, mode: "create", submitting: false });
 const organizationForm = reactive({
@@ -292,11 +343,13 @@ const resetOrganizationForm = (parentId = undefined) => {
  */
 const reloadOverview = async () => {
   if (loading.value) return;
+  discardInspection();
   loading.value = true;
   loadError.value = "";
   try {
     const overview = await getOrganizationDirectory();
     if (!Array.isArray(overview?.organizations)) throw new Error("组织目录格式异常");
+    uncertain.value = false;
     organizations.value = [...overview.organizations].sort((a, b) =>
       a.rank - b.rank || a.name.localeCompare(b.name, "zh-CN") || a.objectId.localeCompare(b.objectId));
     if (!organizations.value.some((organization) => organization.objectId === selectedOrganizationId.value)) {
@@ -398,7 +451,7 @@ const submitOrganization = async () => {
  * @returns {Promise<void>} 删除成功后刷新组织树；失败时展示服务端可读错误。
  */
 const handleDeleteOrganization = async () => {
-  if (!selectedOrganization.value || waiting.value || loading.value || loadError.value) return;
+  if (!selectedOrganization.value || waiting.value || loading.value || loadError.value || locked.value) return;
   const id = selectedOrganization.value.objectId;
   waiting.value = true;
   try {
@@ -407,6 +460,12 @@ const handleDeleteOrganization = async () => {
     if (selectedOrganizationId.value === id) selectedOrganizationId.value = "";
     await reloadOverview();
   } catch (error) {
+    discardInspection();
+    if (!error?.status || error.status >= 500 || [401, 408].includes(error.status)) {
+      uncertain.value = true;
+      return;
+    }
+    if (selectedOrganizationId.value === id) inspectionError.value = "删除未完成，请重新核对引用或刷新组织。";
     ElNotification.error({ title: "删除失败", message: error?.message || "该组织仍被引用，暂时不能删除。" });
   } finally {
     waiting.value = false;
@@ -462,6 +521,7 @@ onMounted(() => {
   flex-direction: column;
 }
 
+.org-inspection { margin-top: 12px; padding: 12px; overflow-wrap: anywhere; border: 1px solid var(--app-border-soft); border-radius: var(--app-radius-sm); font-size: 13px; line-height: 1.6; }
 .org-current { overflow-wrap: anywhere; font-size: 14px; font-weight: 600; }
 .org-toggle { align-self: flex-start; margin-bottom: 8px; }
 .organization-page__detail-card :deep(.el-descriptions__content) { overflow-wrap: anywhere; }
