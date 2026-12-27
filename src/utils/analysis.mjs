@@ -1,3 +1,5 @@
+import { quantity, unit, decimal } from "./quantity.mjs";
+
 /** @param {unknown} value BFF 返回的标量。 @returns {boolean} 将空白文本视为缺失，保留 0 和 false。 */
 export const missing = (value) => value == null || (typeof value === "string" && !value.trim());
 
@@ -8,6 +10,47 @@ export const display = (value) => missing(value) ? "（空）" : typeof value ==
 const format = (value) => Number.isFinite(value) ? String(value && Math.abs(value)<0.000001 ? Number(value.toPrecision(10)) : Number(value.toFixed(6))) : "超出范围";
 
 /**
+ * @param {bigint} scaled 十进制累加值。 @param {number} count 有效样本数。
+ * @returns {string} 合计与中位数无损，非整除平均数保留至少六位小数，小量保留十位有效数字。
+ * 仅在能往返原值时用科学计数法缩短显示。针对已读出的值，不推算入库前的精度。
+ */
+function quotient(scaled, count = 1) {
+  const divisor = BigInt(count);
+  const absolute = scaled < 0n ? -scaled : scaled;
+  const sign = scaled < 0n ? "-" : "";
+  if (absolute % divisor === 0n) {
+    const value = scaled / divisor;
+    const text = decimal(value);
+    const compact = Number(text);
+    return Number.isFinite(compact) && quantity(compact) === value ? String(compact) : text;
+  }
+  const places = count === 2 ? 325 : absolute * 10000n >= divisor * unit ? 6 :
+    10 + (divisor * unit).toString().length - absolute.toString().length;
+  const denominator = divisor * unit;
+  const rounded = (absolute * 10n ** BigInt(places) + denominator / 2n) / denominator;
+  const digits = String(rounded).padStart(places + 1, "0");
+  return sign + digits.slice(0, -places) + ("." + digits.slice(-places)).replace(/0+$/, "").replace(/\.$/, "");
+}
+
+/**
+ * @param {object[]} source 当前分组内的快照原行。 @param {string} needle 显示值关键词。
+ * @param {number} key 排序列，-1 沿用原次序。 @param {boolean} reverse 是否降序。
+ * @returns {object[]} 仅返回当前来源的匹配项，空值始终在末尾，保持原行号且不改变快照。
+ */
+export function inspectRows(source, needle, key, reverse) {
+  const word = needle.trim().toLowerCase();
+  const rows = word ? source.filter(row => row.values.some(value => display(value).toLowerCase().includes(word))) : source;
+  if (key < 0) return rows;
+  const order = new Intl.Collator("zh-CN", { numeric:true });
+  return rows.slice().sort((a, b) => {
+    const x = a.values[key], y = b.values[key];
+    if (missing(x) || missing(y)) return Number(missing(x)) - Number(missing(y)) || a.index - b.index;
+    const diff = typeof x === "string" ? order.compare(x, y) : Number(x) - Number(y);
+    return (reverse ? -diff : diff) || a.index - b.index;
+  });
+}
+
+/**
  * @param {Array<Array<unknown>>} rows 已授权的行数组。 @param {number} key 数值列序号。
  * @returns {string[]} 排除缺失项的样本数、合计、平均、中位、最小、最大。无有效值时不伪造零。
  */
@@ -16,9 +59,9 @@ export function summary(rows, key) {
   const size = numbers.length;
   if (!size) return ["0", "—", "—", "—", "—", "—"];
   const half = Math.floor(size / 2);
-  const median = size % 2 ? numbers[half] : numbers[half - 1] / 2 + numbers[half] / 2;
-  const total = numbers.reduce((sum, n) => sum + n, 0);
-  return [size, total, total / size, median, numbers[0], numbers.at(-1)].map(format);
+  const median = size % 2 ? String(numbers[half]) : quotient(quantity(numbers[half - 1]) + quantity(numbers[half]), 2);
+  const total = numbers.reduce((sum, n) => sum + quantity(n), 0n);
+  return [String(size), quotient(total), quotient(total, size), median, String(numbers[0]), String(numbers.at(-1))];
 }
 
 /**

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { summary, evaluate, missing } from "../src/utils/analysis.mjs";
+import { summary, evaluate, missing, inspectRows } from "../src/utils/analysis.mjs";
 
 const rows = [
   ["a", false, 0, "2026-01-01T00:00:00.000Z"],
@@ -103,3 +103,16 @@ assert.deepEqual(forecast.items.slice(1).map(r => r.cells[1]), ["无日耗","台
 assert.deepEqual(coverage({...runway,scenario:"delay",delay:3}).items[0].cells,["X","延期增加缺口","2027-01-05","0","0.2","0.2","0.8"]);
 for (const bad of [{basis:"2026-02-29"},{scenario:"delay",delay:0},{plan:"X\t-1\t0\t1\t0"},{plan:"X\t0\t0\t0\t366"},{plan:runway.plan+"\n"+runway.plan}]) assert(coverage({...runway,...bad}).hint);
 console.log("PASS 库存保障小数与跨年下单日、零日耗、空值、重复键、缺少假设及非法日期和提前期");
+
+assert.deepEqual(summary([[-1e16], [1], [1e16]],0).slice(1,3),["1","0.333333"]);
+assert.deepEqual(summary([[1e308],[1e308]],0).slice(1,3),["2"+"0".repeat(308),"1e+308"]);
+assert.equal(summary([[Number.MIN_VALUE],[Number.MIN_VALUE]],0)[3],"5e-324");
+assert.equal(summary([[0],[Number.MIN_VALUE]],0)[3],"0."+"0".repeat(323)+"25");
+assert.equal(summary([[1.1e-6],[2.2e-6]],0)[1],"0.0000033");
+assert.equal(summary([[0.1],[0.2]],0)[3],"0.15");
+const itemsToInspect = [null,0,2,12,2].map((n,index) => ({index,values:["Item"+index,n,index===0]}));
+assert.deepEqual(inspectRows(itemsToInspect,"iTEM",1,true).map(r=>r.index),[3,2,4,1,0]);
+assert.deepEqual(inspectRows(itemsToInspect,"",1,false).map(r=>r.index),[1,2,4,3,0]);
+assert.deepEqual(inspectRows(itemsToInspect,"是",-1,false),[itemsToInspect[0]]);
+assert.equal(itemsToInspect[0].values[1],null);
+console.log("PASS 大额正负抵消后合计 1，均值未溢出，最小正数中位不归零，排序空值置底且保留行号");
