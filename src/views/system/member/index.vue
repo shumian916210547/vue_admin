@@ -21,7 +21,7 @@
           </el-button>
         </div>
       </header>
-      <SetupBar ref="guide" :members="members" :fetching="memberLoading || loading" />
+      <SetupBar ref="guide" :organizations="organizations" :members="members" :fetching="memberLoading || loading" />
 
       <el-alert
         v-if="loadError"
