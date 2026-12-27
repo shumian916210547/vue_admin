@@ -138,7 +138,20 @@ async function main() {
     "element-plus": { ElNotification: { error: noOp, success: noOp } },
   };
   const cache = new Map();
+  localStorage.setItem("role","legacy");
+  const expanded = { company:{ objectId:"c",name:"示例",admin:[{username:"admin-only"}] },
+    user:{ objectId:"u",username:"reader",email:"sample",role:{objectId:"r",module:[{path:"old"}]},company:{admin:["old"]}},
+    role:{ objectId:"r",name:"操作员",module:[{objectId:"p",className:"Route",path:"old"}]}, isAdmin:false };
+  sessionStorage.setItem("shumian_admin_auth_context",JSON.stringify(expanded));
   const Parse = loadSource("service/parse-client.js", mocks, cache).default;
+  assert.equal(localStorage.getItem("role"),null);
+  assert.equal(Parse.User.current().get("role").id,"r");
+  assert.equal(Parse.User.current().get("email"),"sample");
+  const compact = JSON.parse(sessionStorage.getItem("shumian_admin_auth_context"));
+  assert.deepEqual(compact.role.module,[{__type:"Pointer",className:"Route",objectId:"p"}]);
+  assert(!JSON.stringify(compact).includes("admin-only") && !JSON.stringify(compact).includes("old"));
+  sessionStorage.removeItem("shumian_admin_auth_context");
+  console.log("PASS 升级清除旧持久岗位与展开资料，保留本人邮箱、岗位和授权路由标识");
   const service = loadSource("service/base.service.js", mocks, cache);
   const Record = Parse.Object.extend("RegressionRecord");
   const record = new Record();
