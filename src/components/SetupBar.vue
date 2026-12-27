@@ -11,6 +11,7 @@
         :type="next === item.path ? 'primary' : 'default'" @click="go(item.path)">{{ item.label }}</el-button>
       <span>{{ advice }}</span>
     </div>
+    <SetupReview v-if="page?.pageId && members" :page="page" :members="members" :blocked="busy || fetching || !!failure" :revision="revision" />
     <div v-if="failure" role="alert">{{ failure }} <el-button link size="small" :disabled="busy" @click="refresh">重新读取</el-button></div>
     <el-dialog v-model="open" append-to-body title="访问诊断" width="min(440px, 92vw)" destroy-on-close @closed="result = null">
       <section v-if="result" class="setup__result">
@@ -36,6 +37,8 @@ import { useRoute, useRouter } from "vue-router";
 import { request } from "@/service/api-client";
 import { getCurrentAuthContext } from "@/service/parse-client";
 
+import SetupReview from "@/components/SetupReview.vue";
+defineProps({ members: Array, fetching: Boolean });
 const router = useRouter(), route = useRoute();
 const admin = Boolean(getCurrentAuthContext()?.isAdmin);
 const steps = [
