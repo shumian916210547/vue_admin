@@ -1,6 +1,6 @@
 <template>
   <section class="common-table list-page">
-    <div class="common-table__top list-page__top">
+    <div class="common-table__top list-page__top" tabindex="0" role="region" aria-label="表格工具与筛选">
       <slot name="top"></slot>
       <div v-if="props.appliedQuery" class="common-table__mobile-tools">
         <el-button :aria-expanded="!collapsed" @click="collapsed = !collapsed">
@@ -551,6 +551,15 @@ const showPagination = computed(() =>
 .common-table__bottom {
   flex: 0 0 auto;
   min-width: 0;
+}
+
+// 工具区包括个人视图和跨模块操作。限制整个区域，始终给数据行与分页留出点击空间。
+.common-table__top {
+  max-height: max(120px, calc(100% - var(--app-list-min-height) - 60px));
+  overflow: auto;
+  scroll-padding-block: 8px;
+  &:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: -2px; }
+  .common-table__filters { max-height: none; overflow: visible; }
 }
 
 .common-table__middle {
