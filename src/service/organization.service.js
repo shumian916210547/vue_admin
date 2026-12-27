@@ -81,3 +81,10 @@ export const saveReviewedMember = (userId, payload) =>
  */
 export const getOrganizationDirectory = () =>
   request({ method: "get", url: "/organization/overview", params: { layout: "directory" } });
+
+/**
+ * @param {string} id 当前企业管理员选中的组织标识。
+ * @returns {Promise<object>} 只读引用统计。旧 API 或权限不足时拒绝，绝不触发删除。
+ */
+export const inspectOrganization = id =>
+  request({ method: "get", url: "/organization/nodes/" + encodeURIComponent(id) + "/dependencies" });
