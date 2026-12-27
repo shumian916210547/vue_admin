@@ -41,7 +41,7 @@
                 </label>
               </div>
               <IntakeRepair ref="repair" :key="sheetVersion" :cells="sheet.cells" :rows="rows" :headers="sheet.headers"
-                :mapping="mapping" :labels="labels" :valid="!!valid" @change="revise" />
+                :mapping="mapping" :types="types" :labels="labels" :valid="!!valid" @change="revise" />
               <div class="intake__tools">
                 <el-button size="small" :disabled="!valid" @click="remember(false)">记住映射</el-button>
                 <el-button size="small" v-if="info.mapping.content.keys" @click="remember(true)">忘记映射</el-button>
@@ -173,6 +173,7 @@ const rules = ref([]), report = ref(null), issueKey = ref(""), page = ref(1), re
 const tabs = computed(() => [...(info.value.writable ? [["input", "批量新增"], ["history", "我的回执"]] : []),
   ["scan", "质量检查"], ["rules", "企业规则"], ...(info.value.admin ? [["historyRules", "版本与移交"]] : [])]);
 const labels = computed(() => Object.fromEntries(info.value.columns.map((col) => [col.key, col.label])));
+const types = computed(() => mapping.value.map((key) => info.value.columns.find((col) => col.key === key)?.type));
 const selected = computed(() => mapping.value.filter(Boolean));
 const valid = computed(() => selected.value.length && selected.value.length <= 24 && selected.value.length === new Set(selected.value).size);
 const issues = computed(() => (tab.value === "input" ? checked.value : tab.value === "scan" ? report.value : null)?.issues || []);
@@ -215,29 +216,40 @@ function choose(value) { notice.value = ""; failure.value = ""; tab.value = valu
 function empty() { text.value = ""; invalidateSource(); }
 /** @returns {void} 更改输入后立即使原预检失效。 */
 function invalidateSource() { rows.value = []; sheet.value = null; mapping.value = []; checked.value = null; }
+/** @param {string} input 源文本。 @param {string} delimiter 分隔符。 @returns {void} 成功解析后才替换原有修正；失败保留草稿并撤销旧提交凭据。 */
+function replaceSource(input, delimiter) {
+  checked.value = null;
+  const source = parseSheet(input, delimiter);
+  const next = align(source.headers, info.value.columns, info.value.mapping.content);
+  text.value = input;
+  rows.value = draftRows(source.cells);
+  sheetVersion.value++;
+  sheet.value = source;
+  mapping.value = next;
+}
 /** @param {string} delimiter 分隔符。 @returns {void} 仅解析本地文本。 */
 function parse(delimiter) {
-  invalidateSource();
   failure.value = "";
-  try {
-    const source = parseSheet(text.value, delimiter);
-    rows.value = draftRows(source.cells);
-    sheetVersion.value++;
-    sheet.value = source;
-    mapping.value = align(source.headers, info.value.columns, info.value.mapping.content);
-  } catch (error) { failure.value = error.message; }
+  try { replaceSource(text.value, delimiter); }
+  catch (error) { failure.value = error.message; }
 }
-/** @param {Event} event 文件选择事件。 @returns {void} 只接受限定大小、严格 UTF-8 的本地 CSV，不上传原文件。 */
+/** @param {Event} event 文件选择事件。 @returns {void} 仅接受小型 UTF-8 CSV。读入失败不得默默丢失或提交上批草稿。 */
 function file(event) {
   const source = event.target.files?.[0];
   event.target.value = "";
   if (!source) return;
   run(async () => {
-    empty();
-    if (source.size > 65536 || !/\.csv$/i.test(source.name)) throw new Error("仅支持 64 KiB 以内的 CSV 文件");
-    try { text.value = new TextDecoder("utf-8", { fatal: true }).decode(await source.arrayBuffer()); }
-    catch { throw new Error("无法读取，请检查 UTF-8 编码"); }
-    parse(",");
+    checked.value = null;
+    try {
+      if (source.size > 65536 || !/\.csv$/i.test(source.name)) throw new Error("仅支持 64 KiB 以内的 CSV 文件");
+      let input;
+      try { input = new TextDecoder("utf-8", { fatal: true }).decode(await source.arrayBuffer()); }
+      catch { throw new Error("无法读取，请检查 UTF-8 编码"); }
+      replaceSource(input, ",");
+    } catch (error) {
+      if (sheet.value) throw new Error(error.message + "。仍保留上一批草稿，请核对来源后重新检查。");
+      throw error;
+    }
   });
 }
 /** @returns {void} 仅导出准确的字段标识，无业务记录。 */
