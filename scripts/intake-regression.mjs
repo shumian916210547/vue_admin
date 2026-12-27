@@ -43,3 +43,35 @@ const combined = { ...policy, fields: fields.slice(0, 2), rules: [pair] };
 assert.deepEqual(parsePolicy(JSON.stringify(combined)), combined);
 assert.throws(() => parsePolicy(JSON.stringify({ ...combined, fields: fields.slice(0, 1) })));
 console.log("PASS 关联字段候选、分类型配置、旧版能力降级、移交遗漏第二列即阻止");
+
+import { prepare } from "../src/utils/prepare.mjs";
+/** @param {string} mode 动作。 @param {string[][]} cells 原始格。 @param {object} [extra] 附加参数。 @returns {object} 拟修改项目。 */
+function plan(mode, cells, extra = {}) {
+  return prepare(draftRows(cells), [0, 1], { mode, column: 0, ...extra });
+}
+const grouped = plan("grouped", [["-1,234.50"], ["0,01"], ["9,007,199,254,740,990.5"], ["1.234,00"]]);
+assert.deepEqual(grouped.edits.map((e) => e.value), ["-1234.50", "9007199254740990.5"]);
+assert.deepEqual(grouped.warnings, [2, 4]);
+const dates = plan("date", [["2024年2月29日"], ["2025/2/29"], ["1.2.2025"], ["2026-12-26"], ["2026/1.1"]]);
+assert.deepEqual(dates.edits.map((e) => e.value), ["2024-02-29"]);
+assert.deepEqual(dates.warnings, [2, 3, 5]);
+assert(plan("map", [["甲"]], { source: "甲\t乙\n甲\t丙" }).error);
+const swaps = plan("map", [["甲"], ["乙"], ["丙"]], { source: "甲\t乙\n乙\t甲" });
+assert.deepEqual(swaps.edits.map((e) => e.value), ["乙", "甲"]);
+assert.deepEqual(swaps.warnings, [3]);
+assert(plan("split", [["甲/乙", ""]], { other: 2, delimiter: "/" }).error);
+const split = plan("split", [["甲/乙", "已有值"], ["甲/乙", ""], ["丙/丁/戊", ""]], { other: 1, delimiter: "/" });
+assert.deepEqual(split.warnings, [1, 3]);
+assert.deepEqual(split.edits.map((e) => e.value), ["乙", "甲"]);
+const filled = draftRows([["0", "1"], ["", "2"], ["暂缓", "3"], ["", "4"], ["A", ""], ["", ""], ["", "5"]]);
+filled[2].held = true;
+const carry = prepare(filled, [0, 1], { mode: "carry", column: 0 });
+assert.deepEqual(carry.edits.map((e) => e.value), ["0"]);
+assert.deepEqual(carry.warnings, [4, 6, 7]);
+assert.equal(filled[1].values[0], "");
+const repeats = plan("repeat", [["x", "1", "a"], ["x", "1", "b"], ["x", "2"], ["", ""]]);
+assert.deepEqual(repeats.edits, [{ index: 1, held: true, first: 1 }]);
+assert.deepEqual(repeats.warnings, [4]);
+assert.throws(() => parseSheet("名\n" + "甲".repeat(22000), ","));
+assert.equal(parseSheet("名\n" + "甲".repeat(21844), ",").cells.length, 1);
+console.log("PASS 草稿整理的空行与暂缓断点、零值、文本千分位、实际日历、转码冲突与交换、分列保护、重复行和多字节边界");

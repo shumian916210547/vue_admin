@@ -4,7 +4,7 @@
  * @returns {{headers:string[],cells:string[][]}} 原始单元格，格式错误时整体拒绝，不执行脚本。
  */
 export function parseSheet(text, delimiter) {
-  if (!text || text.length > 65536 || text.includes("\0") || ![",", "\t"].includes(delimiter)) throw new Error("请使用 64 KiB 以内的 UTF-8 CSV 或粘贴表格");
+  if (!text || text.length > 65536 || new TextEncoder().encode(text).length > 65536 || text.includes("\0") || ![",", "\t"].includes(delimiter)) throw new Error("请使用 64 KiB 以内的 UTF-8 CSV 或粘贴表格");
   const data = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
   const lines = [];
   let line = [], cell = "", quoted = false, closed = false;

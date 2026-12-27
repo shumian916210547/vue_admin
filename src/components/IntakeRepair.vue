@@ -15,6 +15,7 @@
         </label>
         <el-button size="small" @click="patch([{ index, held: !current.held }])">{{ current.held ? "恢复本条" : "暂缓本条" }}</el-button>
         <el-button size="small" :disabled="!undo.length" @click="revert">撤销上一步</el-button>
+        <el-button size="small" :disabled="!redo.length" @click="reapply">重做上一步</el-button>
         <el-button size="small" :disabled="!held && !changes.length" @click="reset">还原原稿</el-button>
       </div>
       <div class="repair__grid">
@@ -25,6 +26,7 @@
           <small v-if="current.values[i] !== cells[index][i]">原值 {{ cells[index][i] || '（空）' }}</small>
         </label>
       </div>
+      <IntakePreparation v-if="valid" :headers="headers" :fields="fields" :rows="rows" :types="types" @apply="patch" />
       <details>
         <summary>按列替换或填空</summary>
         <div class="repair__grid">
@@ -45,11 +47,12 @@
 
 <script setup>
 import { computed, nextTick, ref, watch } from "vue";
+import IntakePreparation from "./IntakePreparation.vue";
 import { CsvSheet } from "@/utils/csv";
 import { matchLines, project } from "@/utils/repairs.mjs";
-const props = defineProps({ rows: Array, cells: Array, headers: Array, mapping: Array, labels: Object, valid: Boolean });
+const props = defineProps({ rows: Array, cells: Array, headers: Array, mapping: Array, labels: Object, types: Array, valid: Boolean });
 const emit = defineEmits(["change"]);
-const index = ref(0), open = ref(false), column = ref(null), from = ref(""), to = ref(""), undo = ref([]), editing = ref(false);
+const index = ref(0), open = ref(false), column = ref(null), from = ref(""), to = ref(""), undo = ref([]), redo = ref([]), editing = ref(false);
 const current = computed(() => props.rows[index.value]);
 const held = computed(() => props.rows.filter((row) => row.held).length);
 const fields = computed(() => props.mapping.flatMap((key, i) => key ? [i] : []));
@@ -58,10 +61,10 @@ const changes = computed(() => props.rows.flatMap(({ line, values, held }) => va
   const before = props.cells[line - 1][i];
   return before === after ? [] : [{ id: line + "/" + i, line, held, column: i, before, after }];
 })));
-watch(fields, (list) => { column.value = list[0]; from.value = to.value = ""; }, { immediate: true });
+watch(fields, (list) => { redo.value = []; column.value = list[0]; from.value = to.value = ""; }, { immediate: true });
 watch(index, () => { editing.value = false; });
 
-/** @param {object[]} edits 修改的行和列或暂缓标记。 @param {boolean} [skip] 撤销和连续输入不创建新历史。 @returns {void} 每次替换为新草稿，保留最近 30 步反向操作。 */
+/** @param {object[]} edits 修改的行和列或暂缓标记。 @param {boolean} [skip] 撤销和连续输入不创建新历史。 @returns {object[]} 返回反向编辑。每次替换为新草稿，保留最近 30 步反向操作。 */
 function patch(edits, skip = false) {
   const rows = props.rows.slice(), reverse = [];
   for (const { index: i, column: col, value, held } of edits) {
@@ -76,9 +79,13 @@ function patch(edits, skip = false) {
       rows[i] = { ...row, values };
     }
   }
-  if (!skip) undo.value = [...undo.value.slice(-29), reverse];
+  if (!skip) {
+    undo.value = [...undo.value.slice(-29), reverse];
+    redo.value = [];
+  }
   editing.value = false;
   emit("change", rows);
+  return reverse;
 }
 /** @param {number} i 源列下标。 @param {string} value 新值。 @returns {void} 合并一次聚焦期间的连续输入。 */
 function edit(i, value) { patch([{ index: index.value, column: i, value }], editing.value); editing.value = true; }
@@ -90,7 +97,17 @@ function reset() {
   patch([...restore, ...props.rows.filter((row) => row.held).map(({ line }) => ({ index: line - 1, held: false }))]);
 }
 /** @returns {void} 撤销最近的单格、整列或暂缓操作。 */
-function revert() { const edits = undo.value.pop(); index.value = edits[0].index; patch(edits, true); }
+function revert() {
+  const edits = undo.value.pop();
+  index.value = edits[0].index;
+  redo.value.push(patch(edits, true));
+}
+/** @returns {void} 恢复上一次撤销的整批改动，任何新编辑或映射变更后不再重放。 */
+function reapply() {
+  const edits = redo.value.pop();
+  index.value = edits[0].index;
+  undo.value.push(patch(edits, true));
+}
 /** @returns {void} 在本机另存暂缓记录，使用目标列标识并应用公式防护。 */
 function download() { new CsvSheet(props.mapping.filter(Boolean), project(props.rows, props.mapping, true).cells).download("暂缓清单.csv"); }
 /** @param {number} line 原始数据序号。 @param {string} key 问题字段。 @returns {Promise<void>} 定位并聚焦输入框。 */
