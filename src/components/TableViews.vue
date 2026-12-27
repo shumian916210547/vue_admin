@@ -27,6 +27,31 @@
             <el-radio-button value="large">宽松</el-radio-button>
           </el-radio-group>
         </div>
+        <div class="views__cards" v-if="workspace?.cardLayouts">
+          <label>阅读方式
+            <select v-model="mode" aria-label="阅读方式">
+              <option value="table">始终表格</option>
+              <option value="narrow">640 像素内用卡片</option>
+              <option value="cards">始终卡片</option>
+            </select>
+          </label>
+          <template v-if="mode !== 'table'">
+            <label>卡片分组
+              <select v-model="group" aria-label="卡片分组">
+                <option value="">不分组</option>
+                <option v-for="col in categories" :value="col.key" :key="col.key">{{ col.title }}</option>
+              </select>
+            </label>
+            <label>先显示
+              <select v-model="brief" aria-label="卡片首屏列数">
+                <option :value="0">全部字段</option>
+                <option :value="2">前两列</option>
+                <option :value="4">前四列</option>
+              </select>
+            </label>
+            <p>分组只整理当前页，不改变查询和导出。隐藏分组列将清除分组。</p>
+          </template>
+        </div>
         <div class="views__name">
           <el-input size="small" v-model="columnSearch" placeholder="查找字段名或标识" clearable />
           <span role="status">显示 {{ selected.length }} / {{ draft.length }} 列</span>
@@ -77,7 +102,7 @@
 </template>
 
 <script setup>
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { ElMessageBox, ElMessage } from "element-plus";
 import { captureView, fetchViews } from "@/service/views";
 
@@ -87,6 +112,7 @@ const props = defineProps({
   query: Object,
   layout: Object,
   workspace: Object,
+  fields: Object,
   busy: Boolean,
   error: String,
 });
@@ -108,6 +134,17 @@ function toggleColumns(visible) {
 const feedback = ref("");
 const available = computed(() => props.columns.filter((column) => column.key !== "operation"));
 const selected = computed(() => draft.value.filter((column) => column.visible).map((column) => column.key));
+const mode = ref("table"), group = ref(""), brief = ref(0);
+const categories = computed(() => draft.value.filter(({ key, visible }) => visible &&
+  ["String", "Boolean"].includes(props.fields[key]?.type) &&
+  !["ElInputPassword", "RichTextEditor", "ElUpload"].includes(props.fields[key]?.editComponent)));
+/** 分组仅使用当前可见列。关闭后再开启该列不能意外恢复旧分组。 */
+watch(categories, (fields) => {
+  if (!fields.some((item) => item.key === group.value)) group.value = "";
+});
+const cards = computed(() => mode.value === "table" ? undefined : {
+  mode: mode.value, group: group.value || null, brief: brief.value,
+});
 const canSave = computed(() => !props.busy && !!props.query && !!selected.value.length &&
   (!props.query.sort || selected.value.includes(props.query.sort.field)));
 const filtered = computed(() => (props.workspace?.items || []).filter((item) => item.name.toLowerCase().includes(keyword.value.trim().toLowerCase())));
@@ -125,6 +162,9 @@ function describe(view) {
 function reset() {
   columnSearch.value = "";
   density.value = "small";
+  mode.value = "table";
+  group.value = "";
+  brief.value = 0;
   draft.value = available.value.map(({ key, title }) => ({ key, title, visible: true }));
 }
 
@@ -134,6 +174,11 @@ function open() {
   reset();
   if (props.layout) {
     density.value = props.layout.density;
+    if (props.workspace.cardLayouts && props.layout.cards) {
+      mode.value = props.layout.cards.mode;
+      group.value = props.layout.cards.group || "";
+      brief.value = props.layout.cards.brief;
+    }
     const keys = props.layout.columns;
     for (const item of draft.value) item.visible = keys.includes(item.key) || props.query?.sort?.field === item.key;
     draft.value.sort((a, b) => (a.visible ? keys.indexOf(a.key) : keys.length) - (b.visible ? keys.indexOf(b.key) : keys.length));
@@ -154,7 +199,7 @@ function move(index, step) {
 
 /** @returns {void} 临时应用列与间距。刷新后恢复，不改查询、不写服务端。 */
 function preview() {
-  emit("layout", { columns: selected.value, density: density.value });
+  emit("layout", { columns: selected.value, density: density.value, cards: cards.value });
   opened.value = false;
 }
 
@@ -174,6 +219,7 @@ async function save(command) {
   saving.value = true;
   feedback.value = "";
   try {
+    if (command.view && cards.value) command.cards = cards.value;
     const next = await fetchViews(props.className, { ...command, revision: props.workspace.revision });
     emit("update", next);
     ElMessage.success("个人视图已更新");
@@ -229,4 +275,7 @@ async function edit(item, action) {
 .views__row :deep(.el-checkbox) { flex: 1; min-width: 90px; white-space: normal; height: auto; }
 .views__hint, .views__item p { line-height: 1.6; color: var(--app-muted); margin: 4px 0 8px; }
 .views__body [role="alert"] { margin: 0; color: var(--el-color-danger); }
+.views__cards { display: flex; flex-wrap: wrap; gap: 10px; }
+.views__cards label { display: grid; gap: 4px; }
+.views__cards select { border: 1px solid var(--app-border); background: var(--app-surface); border-radius: var(--app-radius-sm); color: var(--app-ink); padding: 6px; }
 </style>
