@@ -102,10 +102,17 @@
               <template #prepend>容差</template>
             </el-input>
             <el-checkbox v-model="state.differences">仅看异常</el-checkbox>
+            <el-checkbox v-model="state.varianceOrder">差额绝对值优先</el-checkbox>
+            <el-checkbox v-model="state.combine">同标识分批合计</el-checkbox>
+            <p v-if="state.combine">已合并双方相同标识的数值。只适用于同单位的分批明细，重复录入也会累加。台账组有缺失不算合计。</p>
             <el-input v-model="state.pasted" type="textarea" :rows="3" aria-label="实测清单" placeholder="粘贴两列，无表头，例如物料名称和实测库存" />
             <el-button size="small" @click="state.pasted = ''">清空实测清单</el-button>
           </template>
         </div>
+        <p v-if="raw.totals" role="status">
+          全部可比 {{ raw.totals.compared }} 项 · 未参与 {{ raw.totals.excluded }} 项 · 盘盈 {{ raw.totals.gain }} · 盘亏 {{ raw.totals.loss }} · 净差 {{ raw.totals.net }}
+          （含容差内，不受结果筛选影响。实测行号从 1 开始。）
+        </p>
         <div v-if="raw.items.length" class="check__bar">
           <el-input v-model="find" clearable placeholder="筛选结果" aria-label="筛选核对结果" maxlength="100" />
           <span role="status">匹配 {{ result.items.length }} / {{ raw.items.length }} 项，导出全部匹配项</span>
@@ -124,7 +131,7 @@
           <el-pagination v-if="result.items.length > 10" v-model:current-page="page" small layout="prev, pager, next"
             :pager-count="5" :page-size="10" :total="result.items.length" />
         </template>
-        <p>读取于 {{ new Date(snapshot.checkedAt).toLocaleString() }}。数值采用浮点运算，汇总一般显示至多六位小数，微小数与分位等近似值保留有效数字。行号仅用于当前快照。</p>
+        <p>读取于 {{ new Date(snapshot.checkedAt).toLocaleString() }}。<template v-if="state.mode === 'checklist'">按台账返回的数值与粘贴的十进制原文比较，无法恢复入库前精度。</template><template v-else>数值采用浮点运算，汇总一般显示至多六位小数，微小数与分位等近似值保留有效数字。</template>行号仅用于当前快照。</p>
         <el-dialog v-model="details" title="来源明细" width="min(820px, 94vw)" append-to-body destroy-on-close>
           <div class="check__scroll" role="region" tabindex="0" aria-label="来源明细表">
             <table><thead><tr><th>行号</th><th v-for="field in columns" :key="field.key">{{ field.title }}</th></tr></thead>
@@ -181,7 +188,8 @@ const pickPage = ref(1);
 watch(needle, () => { pickPage.value = 1; });
 const detailRows = shallowRef([]);
 const find = ref(""), choosing = ref(false), chosenFields = ref([]), projection = ref(null);
-const state = reactive({ check: "link", required: [], mode: "summary", dimension: 0, second: 1, measure: -1, keys: [], period: "day", low: "", high: "", chosen: [], pasted: "", differences: true, tolerance: "0", changed: true });
+const state = reactive({ check: "link", required: [], mode: "summary", dimension: 0, second: 1, measure: -1, keys: [], period: "day", low: "", high: "", chosen: [], pasted: "", combine: false, varianceOrder: false, differences: true, tolerance: "0", changed: true });
+watch(() => [state.dimension,state.measure], () => { state.combine = false; });
 const rows = computed(() => snapshot.value?.rows || []);
 const columns = computed(() => snapshot.value?.columns || []);
 const measures = computed(() => columns.value.filter((item) => item.type === "Number"));
@@ -236,6 +244,7 @@ onBeforeUnmount(() => { version++; active?.abort(); });
 
 /** @param {string} mode 选定分析方法。 @returns {void} 按字段类型选择合适的初始维度。 */
 function select(mode) {
+  if (mode !== state.mode || mode === "checklist") state.combine = false;
   state.mode = mode;
   state.dimension = dimensions.value[0]?.index ?? -1;
   state.second = columns.value.find((field) => field.index !== state.dimension)?.index ?? -1;
@@ -255,7 +264,7 @@ function clear() {
   snapshot.value = null;
   details.value = false;
   detailRows.value = [];
-  Object.assign(state, { check: "link", required: [], keys: [], low: "", high: "", chosen: [], pasted: "", differences: true, tolerance: "0", changed: true, period: "day" });
+  Object.assign(state, { check: "link", required: [], keys: [], low: "", high: "", chosen: [], pasted: "", combine: false, varianceOrder: false, differences: true, tolerance: "0", changed: true, period: "day" });
 }
 /** @returns {Promise<void>} 按提交条件重新鉴权读取，出错不回退旧数据或本页。 */
 async function refresh() {
@@ -343,7 +352,7 @@ async function verify(exporting) {
 }
 /** @returns {void} 仅下载当前方法的结果，不后台附加原始行。 */
 function download() {
-  const context = state.mode === "diagnose" ? checks[state.check] : state.mode === "checklist" ? "容差 " + state.tolerance : state.mode === "range" ? "下限 " + state.low + " 上限 " + state.high :
+  const context = state.mode === "diagnose" ? checks[state.check] : state.mode === "checklist" ? (state.combine ? "分批合计 · " : "唯一标识 · ") + "容差 " + state.tolerance : state.mode === "range" ? "下限 " + state.low + " 上限 " + state.high :
     state.mode === "time" ? (state.period === "month" ? "按月" : "按日") : modes[state.mode];
   new CsvSheet(["读取时间", "核对条件", ...result.value.headers], result.value.items.map((row) =>
     [snapshot.value.checkedAt, context + (find.value.trim() ? " · 已筛选" : ""), ...row.cells])).download(modes[state.mode] + ".csv");
@@ -353,7 +362,7 @@ function download() {
 <style scoped lang="scss">
 .check { max-height: 76vh; overflow-y: auto; color: var(--app-ink); }
 .check__select { padding: 10px; border: 1px solid var(--app-border-soft); border-radius: 8px; overflow-wrap: anywhere; }
-.check p { margin: 10px 0; line-height: 1.6; color: var(--app-muted); }
+.check p { overflow-wrap: anywhere; margin: 10px 0; line-height: 1.6; color: var(--app-muted); }
 .check [role="alert"] { color: var(--el-color-danger); }
 .check__bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
 .check__bar :deep(.el-button) { margin: 0; }

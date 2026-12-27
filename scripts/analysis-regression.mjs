@@ -72,3 +72,22 @@ assert.equal(summary([[0.0000004]], 0)[1], "4e-7");
 assert.equal(summary([[-0.0000004]], 0)[3], "-4e-7");
 assert(evaluate({ rows: [], columns, mode: "missing" }).hint);
 console.log("PASS 写法和不可见字符、标识映射、真假与零、缺项、UTC 跨年分段、集中度、分位、界外、微小非零和空快照");
+
+import { quantity, decimal } from "../src/utils/quantity.mjs";
+const workbook = {
+  rows:[["X",0.7],["Y",9007199254740992],["Z",1],["Z",0.75],["W",1],["W",null]],
+  columns:[{type:"String",title:"名称"},{type:"Number",title:"库存"}], dimension:0,measure:1,
+  pasted:"X\t0.8\nY\t9007199254740993\nZ\t1.1\nZ\t0.5\nW\t1", tolerance:"0.1",
+};
+const unique = reconcile(workbook);
+assert.deepEqual(unique.items[0].cells.slice(1),["容差内","0.7","0.8","0.1","1"]);
+assert.deepEqual(unique.items[1].cells.slice(3),["9007199254740993","1","2"]);
+assert.equal(unique.items[2].cells[1],"重复标识，请核实");
+const partial = reconcile({ ...workbook, combine:true, varianceOrder:true, differences:true });
+assert.deepEqual(partial.items.map(row => row.cells[0]),["Y","Z","W"]);
+assert.deepEqual(partial.items[1].cells,["Z","超出容差","1.75","1.6","-0.15","3、4"]);
+assert.deepEqual(partial.totals,{ compared:3,excluded:1,gain:"1.1",loss:"0.15",net:"0.95" });
+assert.equal(partial.items[2].cells[1],"台账缺少数值");
+for (const value of [0,-1,0.1,1e-12,Number.MIN_VALUE,Number.MAX_VALUE]) assert.equal(Number(decimal(quantity(value))),value);
+for (const value of ["0x01","1e3","NaN","Infinity"," ",null,"1".repeat(641)]) assert.equal(quantity(value),null);
+console.log("PASS 0.8 减 0.7 等于 0.1 容差，相邻大整数差 1，分批盘点精确合计、缺量剔除、净差和原行号");
