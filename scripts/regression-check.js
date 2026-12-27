@@ -455,7 +455,8 @@ async function main() {
   await assert.rejects(service.findAll("RegressionRecord"), /模拟网络失败/);
   console.log("PASS 分页只查询一次，空多选不筛选，日期区间有上下界，失败不会伪造空结果");
 
-  const api = loadSource("service/api-client.js", {}).default;
+  const client = loadSource("service/api-client.js", {});
+  const api = client.default;
   let expired = 0;
   let recoveryCalls = 0;
   let finalStatus = 403;
@@ -489,6 +490,40 @@ async function main() {
   await assert.rejects(api.get("/recovery-expired"), (error) => error.status === 401);
   assert.equal(expired, 2);
   console.log("PASS 会话恢复后的 403/500 保留登录，重试 401 才退出");
+  let calls = 0, recoveries = 0, resumed = 0, pause;
+  window.addEventListener("shumian-auth-context-recovered", () => { resumed++; });
+  client.setCsrfToken("test-only");
+  /** @param {object} config 合成请求。 @returns {Promise<object>} 模拟同一恢复期的并发拒绝和账号切换，无网络与真实用户。 */
+  api.defaults.adapter = async config => {
+    if (config.url === "/auth/session") {
+      recoveries++;
+      if (pause) await pause;
+      return { data:{ data:{ user:{ objectId:"test" }, csrfToken:"test-only" } }, config, status:200 };
+    }
+    calls++;
+    if (config._authRetry) return {data:{}, config, status:200};
+    throw Object.assign(new Error("模拟认证中断"),{ config, response:{status:401} });
+  };
+  await Promise.all(["post","put","patch","delete"].map(method =>
+    assert.rejects(api.request({ method, url:"/data/Test" }), error => error.code === "AUTH_REPLAY_BLOCKED")));
+  assert.deepEqual([calls,recoveries,resumed],[4,1,1]);
+  assert.equal((await api.get("/test")).status,200);
+  assert.equal(calls,6);
+  let resume;
+  pause = new Promise(done => { resume = done; });
+  const late = api.get("/late");
+  await new Promise(done => setImmediate(done));
+  assert.equal(recoveries,3);
+  client.clearCsrfToken();
+  client.setCsrfToken("another-test");
+  resume();
+  await assert.rejects(late, error => error.code === "SESSION_CHANGED");
+  assert.deepEqual([calls,resumed,client.getCsrfToken()],[7,2,"another-test"]);
+  await assert.rejects(api.get("/different"),error=>error.code === "SESSION_CHANGED");
+  assert.equal(expired,3);
+  assert.equal(resumed,2);
+  assert.equal(client.getCsrfToken(),null);
+  console.log("PASS 401 四种写法只发四次且共用一次恢复，GET 重试一次，迟到恢复不能覆盖新登录，令牌变化清理");
 }
 
 main().catch((error) => { console.error(error); process.exitCode = 1; });

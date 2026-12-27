@@ -57,6 +57,12 @@ const normalizeApiError = (error) => {
 };
 
 let sessionRecoveryPromise = null;
+let epoch = 0;
+
+/** @returns {Error} 当前请求所属登录状态已改变，不向下一会话交付恢复结果或重发请求。 */
+function changedSession() {
+  return Object.assign(new Error("登录状态已变化，请核对当前账号后重新操作"), { normalized:true, code:"SESSION_CHANGED", status:409 });
+}
 
 /**
  * 以单飞方式恢复仍然有效的 Cookie 会话，避免多个并发 401 同时请求恢复接口。
@@ -64,20 +70,36 @@ let sessionRecoveryPromise = null;
  */
 const recoverSession = () => {
   if (!sessionRecoveryPromise) {
-    sessionRecoveryPromise = api
+    const started = epoch;
+    const before = getCsrfToken();
+    const recovery = api
       .request({ method: "get", url: "/auth/session", skipAuthRecovery: true })
       .then((response) => {
-        dispatchRecoveredAuthContext(response.data?.data);
+        if (started !== epoch) throw changedSession();
+        const updated = response.data?.data;
+        if (before && updated?.csrfToken !== before) {
+          dispatchAuthExpired();
+          throw changedSession();
+        }
+        dispatchRecoveredAuthContext(updated);
         return response;
+      }, (failure) => {
+        if (started !== epoch) throw changedSession();
+        const reason = normalizeApiError(failure);
+        if (reason.status === 401) dispatchAuthExpired();
+        throw reason;
       })
       .finally(() => {
-        sessionRecoveryPromise = null;
+        if (sessionRecoveryPromise === recovery) sessionRecoveryPromise = null;
       });
+    sessionRecoveryPromise = recovery;
   }
   return sessionRecoveryPromise;
 };
 
 api.interceptors.request.use((request) => {
+  if (request._authRetry && request._sessionEpoch !== epoch) throw changedSession();
+  request._sessionEpoch = epoch;
   if (isUnsafeMethod(request.method)) {
     const csrfToken = sessionStorage.getItem(CSRF_STORAGE_KEY);
     if (csrfToken) request.headers["X-CSRF-Token"] = csrfToken;
@@ -89,6 +111,9 @@ api.interceptors.response.use(
   (response) => response,
   (error) => {
     const requestConfig = error?.config;
+    if (error?.response?.status === 401 && requestConfig && requestConfig._sessionEpoch !== epoch) {
+      return Promise.reject(changedSession());
+    }
     const shouldRecover =
       error?.response?.status === 401 &&
       requestConfig &&
@@ -98,15 +123,15 @@ api.interceptors.response.use(
 
     if (shouldRecover) {
       requestConfig._authRetry = true;
-      return recoverSession()
-        .then(
-          () => api.request(requestConfig),
-          (recoveryError) => {
-            // 仅明确的未认证响应证明会话失效；网络或恢复服务故障允许用户重试。
-            if (normalizeApiError(recoveryError).status === 401) dispatchAuthExpired();
-            return Promise.reject(normalizeApiError(recoveryError));
-          }
-        );
+      return recoverSession().then(() => {
+        // 不能从一次 401 判断上游是否已提交。包括只读 POST 在内，统一交给用户确认后再发起。
+        if (isUnsafeMethod(requestConfig.method)) {
+          throw Object.assign(new Error("会话已恢复，原请求未重发，请先核对结果"), {
+            normalized:true, code:"AUTH_REPLAY_BLOCKED", status:401,
+          });
+        }
+        return api.request(requestConfig);
+      });
     }
 
     if (error?.response?.status === 401 && requestConfig?._authRetry) dispatchAuthExpired();
@@ -115,10 +140,19 @@ api.interceptors.response.use(
 );
 
 export const setCsrfToken = (token) => {
-  if (token) sessionStorage.setItem(CSRF_STORAGE_KEY, token);
+  if (token && token !== getCsrfToken()) {
+    epoch++;
+    sessionRecoveryPromise = null;
+    sessionStorage.setItem(CSRF_STORAGE_KEY, token);
+  }
 };
 
-export const clearCsrfToken = () => sessionStorage.removeItem(CSRF_STORAGE_KEY);
+/** @returns {void} 退出或过期时分隔后续请求，防止旧恢复结果覆盖新登录状态。 */
+export const clearCsrfToken = () => {
+  epoch++;
+  sessionRecoveryPromise = null;
+  sessionStorage.removeItem(CSRF_STORAGE_KEY);
+};
 
 export const getCsrfToken = () => sessionStorage.getItem(CSRF_STORAGE_KEY);
 
