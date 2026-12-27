@@ -3,13 +3,24 @@
   <el-dialog v-model="opened" title="检索助手" width="min(560px,94vw)" append-to-body destroy-on-close>
     <section class="trail">
       <p role="status">{{ dirty ? "有未查询的输入。当前表格和导出仍按已应用的条件。" : "当前输入与查询结果一致。" }}</p>
+      <section v-if="dirty" class="trail__diff" aria-label="草稿对照">
+        <strong>待应用的变动</strong>
+        <div v-for="key in changed" :key="key" class="trail__line">
+          <span>{{ title(key) }} · {{ difference(key) }}</span>
+          <el-button size="small" :aria-label="'恢复草稿字段' + title(key)" @click="patch(key, active)">只恢复这项</el-button>
+        </div>
+        <div v-if="orderChanged" class="trail__line">
+          <span>{{ orderText(active) }} → {{ orderText(pending) }}</span>
+          <el-button size="small" @click="restoreOrder">只恢复排序</el-button>
+        </div>
+      </section>
       <div class="trail__line">
         <strong>已应用 · {{ query.total }} 条</strong>
         <el-button v-if="dirty" size="small" @click="use(active)">撤销未查询的输入</el-button>
       </div>
       <div v-for="key in Object.keys(active.where)" :key="key" class="trail__line">
         <span>{{ describe(key, active) }}</span>
-        <el-button size="small" :aria-label="'移除条件' + title(key)" @click="remove(key)">移到草稿并移除此项</el-button>
+        <el-button size="small" :aria-label="'移除条件' + title(key)" @click="patch(key, null)">只从草稿移除</el-button>
       </div>
       <p v-if="!Object.keys(active.where).length">没有生效的筛选</p>
       <p>{{ orderText(active) }}</p>
@@ -31,9 +42,13 @@
         <strong>最近查询</strong>
         <el-button size="small" :disabled="!history.length" @click="history = []">清除历史</el-button>
       </div>
-      <p>本页内最多保留 8 组条件。重查会替换草稿并按当前权限请求数据，沿用当前列布局。</p>
+      <p>本页内最多保留 8 组条件。重查会替换草稿并按当前权限请求数据，沿用当前列布局。只取一项时保留其他输入。条数与变化按相同条件和排序上次查询比较，权限变化也可能影响条数。</p>
       <article v-for="(item, index) in history" :key="index">
-        <div v-for="key in Object.keys(item.where)" :key="key">{{ describe(key, item) }}</div>
+        <p v-if="item.total != null" class="trail__count">{{ resultText(item) }}</p>
+        <div v-for="key in Object.keys(item.where)" :key="key" class="trail__line">
+          <span>{{ describe(key, item) }}</span>
+          <el-button size="small" :disabled="busy" :aria-label="'仅取历史条件' + title(key)" @click="patch(key, item)">只取此条件</el-button>
+        </div>
         <div class="trail__line">
           <span>{{ orderText(item) }} · 第 {{ item.pageNum }} 页</span>
           <el-button size="small" :disabled="!sortable(item) || busy" @click="use(item)">载入草稿</el-button>
@@ -49,10 +64,10 @@
 <script setup>
 import { computed, ref, watch } from "vue";
 import { deepClone } from "@/utils/utils";
-import { checkpoint, identity, remember } from "@/utils/lookup";
+import { checkpoint, identity, remember, changedFilters, patchFilter } from "@/utils/lookup";
 
 const props = defineProps({
-  query: Object, draft: Object, fields: Object, rows: Array, columns: Array, busy: Boolean,
+  query: Object, draft: Object, rawWhere: Object, fields: Object, rows: Array, columns: Array, busy: Boolean,
 });
 const emit = defineEmits(["apply"]);
 const opened = ref(false);
@@ -60,7 +75,10 @@ const history = ref([]);
 const column = ref("");
 const selected = ref(-1);
 const active = computed(() => checkpoint(props.query));
-const dirty = computed(() => identity(active.value) !== identity(checkpoint(props.draft)));
+const pending = computed(() => checkpoint(props.draft));
+const dirty = computed(() => identity(active.value) !== identity(pending.value));
+const changed = computed(() => changedFilters(active.value, pending.value));
+const orderChanged = computed(() => JSON.stringify(active.value.sort) !== JSON.stringify(pending.value.sort));
 const visible = computed(() => props.columns.map((item) => item.key));
 const choices = computed(() => visible.value.filter((key) => {
   const field = props.fields[key];
@@ -109,32 +127,47 @@ function sortable(item) { return !item.sort || visible.value.includes(item.sort.
 function open() { column.value = ""; selected.value = -1; opened.value = true; }
 /** @param {object} item 查询快照。 @param {boolean} [execute] 是否立即重查。 @returns {void} 交给父表处理，不缓存结果行。 */
 function use(item, execute = false) {
-  if (!sortable(item)) return;
+  if (props.busy || !sortable(item)) return;
   emit("apply", deepClone(item), execute);
   opened.value = false;
 }
-/** @param {string} key 要移除的已应用条件。 @returns {void} 保留其他已应用条件进入草稿。 */
-function remove(key) {
-  const item = deepClone(active.value);
-  delete item.where[key];
-  delete item.exact[key];
-  use(item);
+/** @param {object} item 成功记录。 @returns {string} 最近两次同条件结果总量差，区分首次和没有变化。 */
+function resultText(item) {
+  const delta = item.delta;
+  return `最近 ${item.total} 条` + (delta == null ? "" : ` · 较上次 ${delta > 0 ? "+" : ""}${delta} 条`);
 }
-/** @returns {void} 按已生效条件增加或覆盖一个本页精确值，仅写入草稿。 */
+/** @param {string} key 待变动的字段。 @returns {string} 只展示普通值，敏感项仅说明动作。 */
+function difference(key) {
+  const old = Object.hasOwn(active.value.where, key);
+  const next = Object.hasOwn(pending.value.where, key);
+  const action = !next ? "移除" : old ? "修改" : "新增";
+  if (sensitive(key)) return action;
+  return action + " · " + (old ? describe(key, active.value) : "不限") + " → " +
+    (next ? describe(key, pending.value) : "不限");
+}
+/** @returns {object} 当前表单输入和匹配模式。保留尚未提交的原始清单。 */
+function raw() { return { ...props.draft, where: props.rawWhere }; }
+/** @param {string} key 仅处理这一列。 @param {object|null} source 恢复来源或空。 @returns {void} 仅发出草稿事件。 */
+function patch(key, source) {
+  if (props.fields[key]?.isFilter) use(patchFilter(raw(), key, source));
+}
+/** @returns {void} 恢复已应用排序，同时保留所有筛选草稿。 */
+function restoreOrder() { use({ ...raw(), sort: active.value.sort }); }
+/** @returns {void} 将当前页取值放入该列，不覆盖其他列，拒绝已隐藏列。 */
 function narrow() {
+  const key = column.value;
   const value = options.value[selected.value];
-  if (value === undefined || !choices.value.includes(column.value)) return;
-  const item = deepClone(active.value);
-  item.where[column.value] = value;
-  if (typeof value === "string") item.exact[column.value] = true;
-  use(item);
+  if (value === undefined || !choices.value.includes(key)) return;
+  patch(key, { where: { [key]: value }, exact: { [key]: typeof value === "string" } });
 }
 </script>
 
 <style lang="scss" scoped>
-.trail { display: grid; gap: 10px; max-height: 66dvh; overflow: auto; padding: 4px; overflow-wrap: anywhere; }
+.trail__diff { padding: 8px; border-inline-start: 3px solid var(--app-primary); background: var(--app-surface); }
+.trail .trail__count { font-weight: 600; margin-bottom: 4px; }
+.trail { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; max-height: 66dvh; overflow: auto; padding: 4px; overflow-wrap: anywhere; }
 .trail__line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.trail__line > span { flex: 1 0 130px; white-space: pre-wrap; }
+.trail__line > span { min-width: 0; max-width: 100%; flex: 1 0 130px; white-space: pre-wrap; }
 .trail p { margin: 0; color: var(--app-text); }
 .trail select { max-width: 100%; min-width: 0; padding: 5px; color: var(--app-ink); background: var(--app-surface); }
 .trail article { border-top: 1px solid var(--app-border); padding-top: 8px; }

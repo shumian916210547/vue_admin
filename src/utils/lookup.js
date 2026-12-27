@@ -66,5 +66,35 @@ export function remember(prior, query) {
   const entry = checkpoint(query);
   const key = identity(entry);
   if (key.length > 6000) return prior;
+  if (Number.isSafeInteger(query.total) && query.total >= 0) {
+    entry.total = query.total;
+    const previous = prior.find((item) => identity(item) === key);
+    if (Number.isSafeInteger(previous?.total)) entry.delta = entry.total - previous.total;
+  }
   return [entry, ...prior.filter((item) => identity(item) !== key)].slice(0, 8);
+}
+
+/**
+ * @param {object} from 已应用快照。 @param {object} to 规范化草稿。
+ * @returns {string[]} 含匹配方式变化的字段名，保留 false、0、区间和清单，分页与排序单独处理。
+ */
+export function changedFilters(from, to) {
+  const keys = new Set([...Object.keys(from.where), ...Object.keys(to.where)]);
+  return [...keys].filter((key) => from.exact[key] !== to.exact[key] ||
+    JSON.stringify(from.where[key]) !== JSON.stringify(to.where[key]));
+}
+
+/**
+ * @param {object} draft 未归一的表单，保留其他列的重复行、空行和编辑模式。
+ * @param {string} key 唯一替换的字段。 @param {object|null} source 已有条件，null 或未含此键则移除。
+ * @returns {object} 只改草稿的独立副本。不会提交查询或移动结果页。
+ */
+export function patchFilter(draft, key, source) {
+  const next = deepClone(draft);
+  delete next.exact[key];
+  if (source && Object.hasOwn(source.where, key)) {
+    next.where[key] = deepClone(source.where[key]);
+    if (source.exact[key] === true) next.exact[key] = true;
+  } else delete next.where[key];
+  return next;
 }
