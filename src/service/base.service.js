@@ -306,7 +306,7 @@ export const readAnalysis = async (query, columns) => {
  */
 export const intakeRequest = (query, action, payload = {}) => {
   const data = { ...payload, className: query.className, action };
-  if (action === "scan") {
+  if (action === "scan" || action === "trial") {
     const table = buildListQuery(query);
     data.filters = table.filters.filter((field) => field.field !== "company");
     data.sort = table.sort;

@@ -2,6 +2,7 @@
   <el-button size="small" :disabled="!query || busy" @click="open">导入与质量</el-button>
   <el-dialog v-model="shown" title="导入与质量" top="4vh" width="min(860px, 95vw)" append-to-body destroy-on-close
     :close-on-click-modal="false" :close-on-press-escape="!working" :show-close="!working" @closed="reset">
+    <div class="intake__notice" role="status">{{ notice }}</div>
     <section class="intake" :aria-busy="working">
       <p v-if="failure" role="alert">{{ failure }}</p>
       <el-button v-if="!info" :loading="working" @click="open">重新获取配置</el-button>
@@ -39,18 +40,20 @@
                   </select>
                 </label>
               </div>
+              <IntakeRepair ref="repair" :key="sheetVersion" :cells="sheet.cells" :rows="rows" :headers="sheet.headers"
+                :mapping="mapping" :labels="labels" :valid="!!valid" @change="revise" />
               <div class="intake__tools">
                 <el-button size="small" :disabled="!valid" @click="remember(false)">记住映射</el-button>
                 <el-button size="small" v-if="info.mapping.content.keys" @click="remember(true)">忘记映射</el-button>
-                <el-button size="small" type="primary" :disabled="!valid || (info.scoped && !organization)" @click="preview">检查本批</el-button>
+                <el-button size="small" type="primary" :disabled="!valid || !selection.lines.length || (info.scoped && !organization)" @click="preview">检查本批</el-button>
               </div>
               <p v-if="!valid">请选择 1 至 24 个不重复的业务字段。</p>
             </template>
             <template v-if="checked?.ticket">
               <p role="status">预检通过 {{ checked.rows.length }} 条。核对下列实际值，凭据 10 分钟有效。</p>
               <div class="intake__scroll" tabindex="0">
-                <table><thead><tr><th v-for="key in selected" :key="key">{{ labels[key] }}</th></tr></thead>
-                  <tbody><tr v-for="(row,i) in checked.rows" :key="i"><td v-for="key in selected" :key="key">{{ row[key] ?? "（空）" }}</td></tr></tbody>
+                <table><thead><tr><th>原数据行</th><th v-for="key in selected" :key="key">{{ labels[key] }}</th></tr></thead>
+                  <tbody><tr v-for="(row,i) in checked.rows" :key="i"><td>{{ selection.lines[i] }}</td><td v-for="key in selected" :key="key">{{ row[key] ?? "（空）" }}</td></tr></tbody>
                 </table>
               </div>
               <el-button type="primary" :loading="working" @click="submit">确认新增 {{ checked.rows.length }} 条</el-button>
@@ -73,9 +76,22 @@
             </div>
             <div v-if="info.admin" class="intake__tools">
               <el-button size="small" :disabled="rules.length >= 12 || !info.columns.length" @click="add">添加规则</el-button>
+              <el-button size="small" :disabled="!rules.length && !info.policy.rules.length" @click="simulate">试算当前查询</el-button>
               <el-button size="small" type="primary" @click="saveRules">保存企业规则</el-button>
               <el-button size="small" text @click="restore">放弃修改</el-button>
             </div>
+            <template v-if="trial">
+              <p role="status">试算 {{ trial.total }} 条，新增 {{ trial.added }} 项，解除 {{ trial.resolved }} 项，持续 {{ trial.retained }} 项。未保存。</p>
+              <p>对比当前版本与草稿。仅检查当前查询，最多 500 条。行号、字段和规则类型均相同计为持续。</p>
+              <div v-if="trial.changes.length" class="intake__tools">
+                <select v-model="subset" aria-label="试算变化方向"><option value="">全部变动</option><option value="added">新增</option><option value="resolved">解除</option></select>
+                <el-button size="small" :disabled="!changes.length" @click="downloadChanges">导出变动清单</el-button>
+              </div>
+              <article v-for="item in changes.slice((position-1)*10, position*10)" :key="item.line + item.key + item.kind">
+                {{ item.status === "added" ? "新增" : "解除" }} · 第 {{ item.line }} 条 · {{ labels[item.key] }} · {{ item.reason }}
+              </article>
+              <el-pagination v-if="changes.length > 10" v-model:current-page="position" small layout="prev, pager, next" :pager-count="5" :total="changes.length" />
+            </template>
             <p v-if="!rules.length">暂未配置质量规则。</p>
           </template>
           <template v-if="tab === 'scan'">
@@ -102,7 +118,9 @@
               </select>
             </div>
             <article v-for="(item, index) in filtered.slice((page-1)*10,page*10)" :key="index">
-              第 {{ item.line }} 条 · {{ labels[item.key] || item.key }} · {{ item.reason }}
+              第 {{ item.line }} 条 · {{ labels[item.key] || item.key || "整行" }} · {{ item.reason }}
+              <el-button v-if="tab === 'input' && (!item.key || selected.includes(item.key))" size="small" @click="repair.locate(item.line, item.key)">定位修正</el-button>
+              <span v-else-if="tab === 'input'">请先映射此字段</span>
             </article>
             <el-pagination v-if="filtered.length > 10" v-model:current-page="page" small layout="prev, pager, next" :pager-count="5" :total="filtered.length" />
           </template>
@@ -115,7 +133,9 @@
 
 <script setup>
 import { computed, ref, watch } from "vue";
-import { ElMessage, ElMessageBox } from "element-plus";
+import { ElMessageBox } from "element-plus";
+import IntakeRepair from "@/components/IntakeRepair.vue";
+import { draftRows, project } from "@/utils/repairs.mjs";
 import PolicyHistory from "@/components/PolicyHistory.vue";
 import { intakeRequest } from "@/service/base.service";
 import { CsvSheet } from "@/utils/csv";
@@ -125,8 +145,14 @@ const props = defineProps({ query: Object, busy: Boolean });
 const emit = defineEmits(["changed"]);
 const states = { processing: "处理中", committed: "已入账", uncertain: "待核实" };
 const choices = [["required", "必填"], ["unique", "不重复"], ["min", "数值最小值"], ["max", "数值最大值"], ["length", "文本最长字符数"], ["oneOf", "文本允许值"]];
+const notice = ref("");
 const shown = ref(false), working = ref(false), failure = ref(""), info = ref(null), tab = ref("");
 const text = ref(""), mapping = ref([]), organization = ref(""), sheet = ref(null), checked = ref(null);
+const rows = ref([]), sheetVersion = ref(0), repair = ref(null);
+const selection = computed(() => project(rows.value, mapping.value));
+const trial = ref(null), subset = ref(""), position = ref(1);
+const changes = computed(() => trial.value?.changes.filter((item) => !subset.value || item.status === subset.value) || []);
+watch(subset, () => { position.value = 1; });
 const rules = ref([]), report = ref(null), issueKey = ref(""), page = ref(1), receipts = ref([]);
 const tabs = computed(() => [...(info.value.writable ? [["input", "批量新增"], ["history", "我的回执"]] : []),
   ["scan", "质量检查"], ["rules", "企业规则"], ...(info.value.admin ? [["historyRules", "版本与移交"]] : [])]);
@@ -136,6 +162,7 @@ const valid = computed(() => selected.value.length && selected.value.length <= 2
 const issues = computed(() => (tab.value === "input" ? checked.value : tab.value === "scan" ? report.value : null)?.issues || []);
 const issueFields = computed(() => [...new Set(issues.value.map((issue) => issue.key).filter(Boolean))]);
 const filtered = computed(() => issues.value.filter((item) => !issueKey.value || item.key === issueKey.value));
+watch(rules, () => { trial.value = null; }, { deep: true });
 watch([mapping, organization], () => { checked.value = null; }, { deep: true });
 watch(issues, () => { issueKey.value = ""; page.value = 1; });
 watch(issueKey, () => { page.value = 1; });
@@ -144,6 +171,7 @@ watch(issueKey, () => { page.value = 1; });
 async function run(action) {
   if (working.value) return;
   working.value = true;
+  notice.value = "";
   failure.value = "";
   try { await action(); }
   catch (error) {
@@ -163,19 +191,21 @@ function open() {
   });
 }
 /** @returns {void} 销毁输入、预览、最近结果和敏感内容。 */
-function reset() { info.value = null; rules.value = []; receipts.value = []; report.value = null; empty(); organization.value = ""; }
+function reset() { notice.value = ""; info.value = null; rules.value = []; receipts.value = []; report.value = null; empty(); organization.value = ""; }
 /** @param {string} value 标签名。 @returns {void} 不自动发送源数据。 */
-function choose(value) { failure.value = ""; tab.value = value; if (value === "history") history(); }
+function choose(value) { notice.value = ""; failure.value = ""; tab.value = value; if (value === "history") history(); }
 /** @returns {void} 清空文本和关联映射。 */
 function empty() { text.value = ""; invalidateSource(); }
 /** @returns {void} 更改输入后立即使原预检失效。 */
-function invalidateSource() { sheet.value = null; mapping.value = []; checked.value = null; }
+function invalidateSource() { rows.value = []; sheet.value = null; mapping.value = []; checked.value = null; }
 /** @param {string} delimiter 分隔符。 @returns {void} 仅解析本地文本。 */
 function parse(delimiter) {
   invalidateSource();
   failure.value = "";
   try {
     const source = parseSheet(text.value, delimiter);
+    rows.value = draftRows(source.cells);
+    sheetVersion.value++;
     sheet.value = source;
     mapping.value = align(source.headers, info.value.columns, info.value.mapping.content);
   } catch (error) { failure.value = error.message; }
@@ -201,18 +231,22 @@ function remember(forget) {
     info.value.mapping = await intakeRequest(props.query, "map", {
       headers: sheet.value.headers, keys: forget ? mapping.value.map(() => "") : mapping.value, revision: info.value.mapping.revision,
     });
-    ElMessage.success(forget ? "已清除映射" : "已保存映射");
+    notice.value = forget ? "已清除映射" : "已保存映射";
   });
 }
 /** @returns {object} 按照映射投影源列，忽略未选择的列。 */
 function payload() {
   return { organization: organization.value, keys: selected.value,
-    cells: sheet.value.cells.map((row) => row.filter((_, i) => !!mapping.value[i])) };
+    cells: selection.value.cells };
 }
 /** @returns {void} 仅请求服务端预检，未获得一次性凭据不得提交。 */
 function preview() {
   checked.value = null;
-  run(async () => { checked.value = await intakeRequest(props.query, "preview", payload()); });
+  run(async () => {
+    const { lines } = selection.value;
+    const data = await intakeRequest(props.query, "preview", payload());
+    checked.value = { ...data, issues: data.issues.map((item) => ({ ...item, line: lines[item.line - 1] })) };
+  });
 }
 /** @param {string} message 中文操作说明。 @returns {Promise<boolean>} 只有明确确认才执行写操作。 */
 async function confirm(message) {
@@ -221,7 +255,10 @@ async function confirm(message) {
 }
 /** @returns {Promise<void>} 二次确认后提交一次，不因请求失败自动重发，成功刷新列表及回执。 */
 async function submit() {
-  if (!await confirm("确认新增本批记录？此操作不会覆盖已有记录，提交后没有批量撤销。")) return;
+  const count = selection.value.lines.length;
+  const ticket = checked.value?.ticket;
+  if (!await confirm("确认新增 " + count + " 条，暂缓 " + (rows.value.length - count) + " 条？提交成功后清空草稿，暂缓项请先另存。没有批量撤销。")) return;
+  if (ticket !== checked.value?.ticket) return;
   if (!checked.value?.ticket) return;
   run(async () => {
     const body = { ...payload(), ticket: checked.value.ticket };
@@ -229,7 +266,7 @@ async function submit() {
     const receipt = await intakeRequest(props.query, "commit", body);
     empty();
     emit("changed");
-    ElMessage.success("已新增 " + receipt.quantity + " 条");
+    notice.value = "已新增 " + receipt.quantity + " 条";
     tab.value = "history";
     receipts.value = (await intakeRequest(props.query, "history")).items;
   });
@@ -238,6 +275,7 @@ async function submit() {
 function history() { receipts.value = []; run(async () => { receipts.value = (await intakeRequest(props.query, "history")).items; }); }
 /** @param {object} policy 已保存规则。 @returns {void} 重建规则草稿，使上一次检查和凭据失效。 */
 function updated(policy) {
+  notice.value = "规则已更新为版本 " + policy.revision;
   info.value.policy = policy;
   checked.value = report.value = null;
   restore();
@@ -253,19 +291,34 @@ async function saveRules() {
     info.value.policy = await intakeRequest(props.query, "policy", { revision: info.value.policy.revision, rules: rules.value });
     checked.value = report.value = null;
     restore();
-    ElMessage.success("企业规则已保存");
+    notice.value = "企业规则已保存";
   });
+}
+/** @param {object[]} next 更新后的本地草稿。 @returns {void} 每次修正都立即使旧凭据与问题清单失效。 */
+function revise(next) { checked.value = null; rows.value = next; }
+/** @returns {void} 只按同一授权查询试算企业草稿，无规则写入。 */
+function simulate() {
+  trial.value = null;
+  subset.value = "";
+  position.value = 1;
+  run(async () => { trial.value = await intakeRequest(props.query, "trial", { revision: info.value.policy.revision, rules: rules.value }); });
+}
+/** @returns {void} 只导出筛选后的问题差异和序号，不包含业务值。 */
+function downloadChanges() {
+  new CsvSheet(["变化", "数据行号", "字段", "规则", "问题"], changes.value.map((row) =>
+    [row.status === "added" ? "新增" : "解除", row.line, labels.value[row.key], row.kind, row.reason])).download("规则试算.csv");
 }
 /** @returns {void} 按已提交查询执行检查。 */
 function scan() { report.value = null; run(async () => { report.value = await intakeRequest(props.query, "scan"); }); }
 /** @returns {void} 仅导出当前筛选的行号、字段和问题，复用公式防护。 */
 function exportIssues() {
-  new CsvSheet(["数据行号", "字段", "问题"], filtered.value.map((row) => [row.line, labels.value[row.key], row.reason])).download("问题清单.csv");
+  new CsvSheet(["数据行号", "字段", "问题"], filtered.value.map((row) => [row.line, labels.value[row.key] || "整行", row.reason])).download("问题清单.csv");
 }
 </script>
 
 <style scoped lang="scss">
-.intake { max-height: 78vh; overflow: auto; color: var(--app-ink); overflow-wrap: anywhere; }
+.intake__notice:not(:empty) { padding-bottom: 6px; color: var(--app-ink); }
+.intake { max-height: 76vh; overflow: auto; color: var(--app-ink); overflow-wrap: anywhere; }
 fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
 fieldset:disabled { pointer-events: none; }
 .intake p { line-height: 1.6; color: var(--app-muted); }
