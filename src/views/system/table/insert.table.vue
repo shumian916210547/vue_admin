@@ -71,11 +71,13 @@
 
     <section class="draft" aria-label="字段草稿">
       <div class="draft__bar">
+        <el-button size="small" :aria-expanded="compose" @click="compose = !compose">组合与整理</el-button>
         <strong>业务字段 · {{ tableState.fields.length }}/32</strong>
         <el-button size="small" :disabled="tableState.fields.length >= 32" @click="tableState.fields.push(draftField())">添加一行</el-button>
         <el-button size="small" @click="tools = !tools" :aria-expanded="tools">导入与复用</el-button>
         <el-button v-if="tableState.fields.length" size="small" @click="download">下载草稿</el-button>
       </div>
+      <DraftWorkbench v-if="compose" :fields="tableState.fields" :choices="choices" @commit="replace" />
       <div v-if="tools" class="draft__tools">
         <p>只导入字段结构，替换当前业务字段，可撤销。不会复制记录、关联、默认值或权限。</p>
         <div class="draft__bar">
@@ -90,7 +92,7 @@
         <el-button size="small" :disabled="!paste.trim()" @click="importRows">导入字段</el-button>
       </div>
       <p v-if="!tableState.fields.length">可先建空表，再逐个添加字段。也可以在此一次配置，确认前不会写入。</p>
-      <article v-for="(item, i) in tableState.fields" :key="i" class="draft__field">
+      <article :data-draft-index="i" v-for="(item, i) in tableState.fields" :key="i" class="draft__field">
         <el-input v-model.trim="item.key" maxlength="48" :aria-label="`字段标识${i + 1}`" placeholder="英文标识" />
         <el-input v-model="item.label" maxlength="36" :aria-label="`字段名称${i + 1}`" placeholder="中文名称" />
         <el-select v-model="item.type" :aria-label="`字段类型${i + 1}`">
@@ -116,6 +118,11 @@
       <div v-else-if="inspection" ref="feedback" tabindex="-1" class="draft__summary" aria-live="polite">
         <strong>{{ inspection.issues.length ? "请修正草稿" : "预检通过" }} · {{ inspection.visible }} 个展示列 · {{ inspection.filters }} 个筛选项</strong>
         <p v-for="issue in inspection.issues" :key="issue" role="alert">{{ issue }}</p>
+        <div class="draft__bar" v-if="inspection.targets?.length">
+          <button v-for="spot in inspection.targets" :key="spot.row + spot.part" type="button" @click="locate(spot)">
+            定位第 {{ spot.row }} 行{{ spot.part === "key" ? "标识" : "名称" }}
+          </button>
+        </div>
         <p v-for="note in inspection.warnings" :key="note">{{ note }}</p>
       </div>
     </section>
@@ -128,6 +135,7 @@
 </template>
 
 <script setup>
+import DraftWorkbench from "@/views/system/table/DraftWorkbench.vue";
 import { ElNotification } from "element-plus";
 import { request } from "@/service/api-client";
 import { starters, scalarTypes, draftField, readBlueprint, cloneColumns, parseColumns } from "@/utils/schemaDraft";
@@ -154,6 +162,16 @@ const tableState = reactive({
 });
 
 const tools = ref(false);
+const compose = ref(false);
+// 对话框关闭、重开、另选文件或编辑时废弃旧操作，防止异步结果污染本次输入。
+let generation = 0;
+let fileRead = 0;
+/** @param {{row:number,part:string}} spot 服务端检查定位，仅允许本弹窗中的两个文本框。@returns {void} 将焦点移到问题位置。 */
+function locate(spot) {
+  if (!Number.isInteger(spot.row) || spot.row < 1 || spot.row > tableState.fields.length) return;
+  const field = feedback.value?.closest(".draft")?.querySelector(`[data-draft-index="${spot.row - 1}"]`);
+  field?.querySelectorAll("input")[spot.part === "key" ? 0 : 1]?.focus();
+}
 const undo = ref(null);
 const paste = ref("");
 const source = ref("");
@@ -166,7 +184,7 @@ const visibleFields = computed(() => tableState.fields.filter((item) => item.sho
 const filterLabels = computed(() => tableState.fields.filter((item) => item.search).map((item) => item.label || item.key).join("、"));
 const ready = computed(() => !tableState.fields.length || (inspection.value && !inspection.value.issues.length));
 /** 用户修改任意配置后必须重新预检，不能使用旧结果提交。 */
-watch(tableState, () => { inspection.value = null; message.value = ""; }, { deep: true, flush: "sync" });
+watch(tableState, () => { fileRead++; inspection.value = null; message.value = ""; }, { deep: true, flush: "sync" });
 
 /** @param {object} next 部分草稿。 @returns {void} 保留单步撤销副本，替换内存字段，无数据库操作。 */
 function replace(next) {
@@ -204,9 +222,14 @@ async function readFile(event) {
   const file = event.target.files?.[0];
   if (!file) return;
   event.target.value = "";
+  const ticket = ++fileRead;
   if (file.size > 32768) { message.value = "文件不能超过 32 KiB"; return; }
-  try { replace({ fields: readBlueprint(await file.text()) }); }
-  catch { message.value = "字段草稿格式无效，请选择本系统导出的 JSON 文件"; }
+  try {
+    const text = await file.text();
+    if (ticket !== fileRead) return;
+    replace({ fields: readBlueprint(text) });
+  }
+  catch { if (ticket === fileRead) message.value = "字段草稿格式无效，请选择本系统导出的 JSON 文件"; }
 }
 
 /** @returns {void} 导出不含表名、租户、连接信息或业务数据的字段草稿，在下载后释放资源。 */
@@ -224,22 +247,27 @@ function download() {
 /** @returns {Promise<void>} 向受保护 BFF 发送草稿摘要。旧响应不覆盖新编辑，失败保留所有输入。 */
 async function inspect() {
   if (checking.value) return;
+  const instance = generation;
   const snapshot = JSON.stringify(tableState);
   checking.value = true;
   message.value = "";
   inspection.value = null;
   try {
     const result = await request({ method: "post", url: "/schema/preflight", data: JSON.parse(snapshot), timeout: 8000 });
+    if (instance !== generation) return;
     if (!Array.isArray(result?.issues)) throw new Error("请先升级后端以支持草稿检查");
     if (snapshot === JSON.stringify(tableState)) inspection.value = result;
     else message.value = "草稿已变更，请重新预检";
   } catch (error) {
+    if (instance !== generation) return;
     message.value = error.status === 404 ? "当前 API 仅支持普通空表，请升级后端" : error.message || "预检失败，请重试";
   } finally {
-    checking.value = false;
-    await nextTick();
-    feedback.value?.focus({ preventScroll: true });
-    feedback.value?.scrollIntoView({ block: "nearest" });
+    if (instance === generation) {
+      checking.value = false;
+      await nextTick();
+      feedback.value?.focus({ preventScroll: true });
+      feedback.value?.scrollIntoView({ block: "nearest" });
+    }
   }
 }
 
@@ -248,6 +276,11 @@ async function inspect() {
  * @returns {void} 原地重置响应式表单状态，不触发网络请求。
  */
 const resetTableState = () => {
+  generation++;
+  fileRead++;
+  undo.value = inspection.value = null;
+  checking.value = tools.value = compose.value = false;
+  paste.value = source.value = message.value = "";
   tableState.className = "";
   tableState.nickName = "";
   tableState.fields = [];

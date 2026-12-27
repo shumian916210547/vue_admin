@@ -438,3 +438,21 @@ assert.deepEqual(drafts.cloneColumns([
   { formState: { fieldName: "stock", fieldType: "Number" }, optionState: { chineseName: "库存", isTable: true, isFilter: true, defaultValue: 5 } },
 ]), parsed.slice(0, 1));
 console.log("PASS 表格草稿类型、禁止保留键、排除关联和默认值、不导入任意组件");
+const header = drafts.fromHeader("field1\t数量\tCompany\tsku\r\n", [{ key: "Field2" }]);
+assert.deepEqual(header.map((row) => row.key), ["field1", "field3", "field4", "sku"]);
+for (const text of ["a\ta", "x\nrow", "x\t", "\ta", "a\tb\n\n"]) assert.throws(() => drafts.fromHeader(text, []));
+const overlay = drafts.compareColumns(header, [drafts.draftField("SKU", "编码"), drafts.draftField("ref", "外码")]);
+assert.equal(overlay[0].picked, false);
+assert.deepEqual(drafts.mergeColumns(header, overlay).map((row) => row.key), ["field1", "field3", "field4", "sku", "ref"]);
+overlay[0].picked = true;
+assert.equal(drafts.mergeColumns(header, overlay)[3].key, "SKU");
+assert.equal(header[3].key, "sku");
+assert.throws(() => drafts.compareColumns(header, [header[1], header[1]]));
+assert.throws(() => drafts.mergeColumns(Array(32).fill(header[0]), overlay));
+assert.deepEqual(drafts.arrange(header, [1, 3], "start").map((row) => row.key), ["field3", "sku", "field1", "field4"]);
+assert.throws(() => drafts.arrange(header, [0, 1, 2, 3], "hidden"));
+console.log("PASS 表头生成、字段冲突保留、显式采纳、容量与排序稳定性");
+
+assert.throws(() => drafts.readBlueprint(JSON.stringify({ format: "admin-fields-v1", fields: [{ ...parsed[0], type: ["Number"] }] })));
+assert.throws(() => drafts.readBlueprint(JSON.stringify({ format: "admin-fields-v1", fields: [parsed[0]], ignored: "名".repeat(12000) })));
+console.log("PASS 不接受数组型字段类型和超出 UTF-8 字节限制的 JSON");
