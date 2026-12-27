@@ -2,11 +2,15 @@
   <section class="common-table list-page">
     <div class="common-table__top list-page__top" tabindex="0" role="region" aria-label="表格工具与筛选">
       <slot name="top"></slot>
-      <div v-if="props.appliedQuery" class="common-table__mobile-tools">
-        <el-button :aria-expanded="!collapsed" @click="collapsed = !collapsed">
+      <div v-if="props.appliedQuery" class="common-table__mobile-tools" :class="{ 'common-table__mobile-tools--search': business }">
+        <el-button class="mobile-only" :aria-expanded="!collapsed" @click="collapsed = !collapsed">
           {{ collapsed ? "展开筛选" : "收起筛选" }} · {{ activeFilters }} 项
         </el-button>
-        <el-button v-if="collapsed" :disabled="!hasExportColumns || tableLoading" @click="openExport">导出</el-button>
+        <span v-if="business" v-permission="['permission:query', permissions]">
+          <SearchTrail :query="appliedQuery" :draft="draftInfo"
+            :columns="tableColumns" :fields="fields" :rows="tableData" :busy="tableLoading" @apply="recall" />
+        </span>
+        <el-button v-if="collapsed" class="mobile-only" :disabled="!hasExportColumns || tableLoading" @click="openExport">导出</el-button>
       </div>
       <el-form ref="form" :class="{ 'common-table__filters--collapsed': collapsed }" class="common-table__filters" :model="where" size="small" @submit.prevent>
         <el-row :gutter="16" class="common-table__filter-row">
@@ -73,6 +77,8 @@
                     <el-option label="是" :value="true" />
                     <el-option label="否" :value="false" />
                   </el-select>
+                  <CalendarFilter v-else-if="business && getEditComponent(fields[fieldName]) === 'ElDatePicker' && Array.isArray(where[fieldName])"
+                    v-model="where[fieldName]" :title="fields[fieldName].chineseName || fieldName" />
                   <el-date-picker
                     v-else-if="getEditComponent(fields[fieldName]) === 'ElDatePicker'"
                     v-model="where[fieldName]"
@@ -92,21 +98,31 @@
                     :end-placeholder="`${getFieldPlaceholder(fields[fieldName], fieldName)}结束`"
                     clearable
                   />
+                  <el-input v-else-if="isText(fieldName) && Array.isArray(where[fieldName])"
+                    type="textarea" :rows="3" class="common-table__filter-control" :aria-label="fields[fieldName].chineseName + '清单'"
+                    placeholder="每行一个精确值，最多 30 项"
+                    :model-value="where[fieldName].join('\n')" @update:model-value="where[fieldName] = $event.split('\n')" />
                   <el-input
                     v-else
+                    @keydown.enter="enter"
                     v-model="where[fieldName]"
                     class="common-table__filter-control"
                     size="small"
                     clearable
                     :placeholder="getFieldPlaceholder(fields[fieldName], fieldName)"
                   />
+                  <el-checkbox v-if="business && fields[fieldName].type === 'Date' && getEditComponent(fields[fieldName]) === 'ElDatePicker'"
+                    class="common-table__mode" :model-value="Array.isArray(where[fieldName])" @change="switchRange(fieldName, $event)"
+                  >按日</el-checkbox>
+                  <el-checkbox v-if="isText(fieldName)" class="common-table__mode" :model-value="Array.isArray(where[fieldName])"
+                    @change="switchText(fieldName, $event)">清单</el-checkbox>
                   <el-checkbox
                     v-if="fields[fieldName].type === 'Number' && getEditComponent(fields[fieldName]) === 'ElInputNumber'"
                     class="common-table__mode" :model-value="Array.isArray(where[fieldName])"
                     @change="switchRange(fieldName, $event)"
                   >区间</el-checkbox>
                   <el-checkbox
-                    v-if="fields[fieldName].type === 'String' && getEditComponent(fields[fieldName]) === 'ElInput'"
+                    v-if="fields[fieldName].type === 'String' && getEditComponent(fields[fieldName]) === 'ElInput' && !Array.isArray(where[fieldName])"
                     v-model="exact[fieldName]" class="common-table__mode"
                   >精确匹配</el-checkbox>
                 </el-form-item>
@@ -270,10 +286,14 @@ import { findAll } from "@/service/base.service";
 import { normalizeEditComponent } from "@/utils/element";
 import { getExportColumns } from "@/utils/exportColumns";
 
+import { lines } from "@/utils/lookup";
+import SearchTrail from "@/components/SearchTrail.vue";
+import CalendarFilter from "@/components/CalendarFilter.vue";
 import CommonExport from "./CommonExport.vue";
 import CommonFields from "./CommonFields.vue";
 
 const props = defineProps({
+  business: Boolean,
   restored: Object,
   density: { type: String, default: "small" },
   className: {
@@ -319,6 +339,7 @@ const props = defineProps({
 });
 
 const emit = defineEmits([
+  "recall",
   "onChange",
   "onQueryReset",
   "onQuery",
@@ -335,6 +356,37 @@ const form = ref();
 const exact = ref(Object.create(null));
 const order = ref("");
 const collapsed = ref(false);
+/** @param {string} key 字段名。 @returns {boolean} 普通文本才可使用逐行清单，不改变历史下拉框。 */
+function isText(key) {
+  return props.business && props.fields[key]?.type === "String" && props.fields[key].editComponent === "ElInput";
+}
+/** @param {string} key 文本字段名。 @param {boolean} enabled 切换到清单模式。 @returns {void} 仅改草稿，进入清单保留当前输入。 */
+function switchText(key, enabled) {
+  where.value[key] = enabled ? [where.value[key] || ""] : where.value[key]?.[0] || "";
+  delete exact.value[key];
+}
+/** @param {KeyboardEvent} event 输入框按键。 @returns {void} 输入法候选阶段不触发检索。 */
+function enter(event) {
+  if (!props.business || event.isComposing || event.keyCode === 229 || props.tableLoading) return;
+  event.preventDefault();
+  submitQuery();
+}
+/** @param {object} item 已成功的查询。 @param {boolean} execute 立即重查或载入草稿。 @returns {void} 交给父页统一处理。 */
+function recall(item, execute) { emit("recall", item, execute); }
+/** @returns {object} 当前草稿中实际用于查询的条件，清单去重且不改写逐行输入。 */
+function collect() {
+  const [field, direction] = (order.value || "").split(":");
+  const values = { ...where.value };
+  for (const key of Object.keys(values)) {
+    if (isText(key) && Array.isArray(values[key])) {
+      const input = values[key].join("\n");
+      const normalized = lines(input);
+      values[key] = input && !normalized.length ? [" "] : normalized;
+    }
+  }
+  return { where: values, exact: exact.value, sort: field ? { field, direction } : undefined };
+}
+const draftInfo = computed(collect);
 /** 只计算本次查询生效的条件，保留零值和布尔 false，不把空区间计入。 */
 const activeFilters = computed(() => Object.values(props.appliedQuery?.where || {}).filter((value) =>
   [value].flat().some((part) => part !== null && part !== "" && part !== undefined)
@@ -342,7 +394,7 @@ const activeFilters = computed(() => Object.values(props.appliedQuery?.where || 
 /** @param {object|null} state 父级已查询成功的个人视图条件。 @returns {void} 仅恢复时同步，翻页不覆盖草稿。 */
 function syncControls(state) {
   if (!state) return;
-  collapsed.value = true;
+  collapsed.value = !state.expanded;
   exact.value = { ...state.exact };
   order.value = state.sort ? `${state.sort.field}:${state.sort.direction}` : "";
 }
@@ -369,8 +421,7 @@ function switchRange(field, enabled) {
  * @returns {void} 发出查询事件，不直接读取业务数据。
  */
 function submitQuery() {
-  const [field, direction] = (order.value || "").split(":");
-  emit("onQuery", { exact: exact.value, sort: field ? { field, direction } : undefined });
+  emit("onQuery", collect());
 }
 const selectoptions = reactive(Object.create(null));
 const exportMap = reactive({ show: false });
@@ -668,7 +719,14 @@ const showPagination = computed(() =>
   }
 }
 
-.common-table__mobile-tools { display: none; }
+.common-table__mobile-tools { display: none; flex-wrap: wrap; }
+@media (min-width: 577px) {
+  .common-table__mobile-tools--search {
+    display: flex;
+    margin-bottom: 8px;
+    .mobile-only { display: none; }
+  }
+}
 
 @media (max-width: 576px) {
   .common-table__mobile-tools { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }

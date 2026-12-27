@@ -2,6 +2,8 @@
   <CommonTable
     v-model:queryVal="draft"
     :applied-query="appliedQuery"
+    :business="personalViews"
+    @recall="recall"
     :className="className"
     :displayName="displayName"
     :tableColumns="visibleColumns"
@@ -24,6 +26,10 @@
   >
     <template #top>
       <slot name="top"></slot>
+      <div v-if="failure" class="page-notice" role="alert">
+        <strong>数据加载失败</strong>　<span>{{ failure.message }}</span>
+        <el-button v-if="failure.retry" size="small" :disabled="tableLoading" @click="retryQuery">重试这次查询</el-button>
+      </div>
       <p v-if="notice" role="status" class="page-notice">{{ notice }}</p>
       <TableViews
         v-if="personalViews && (workspace || viewError)" :class-name="className" :workspace="workspace" :error="viewError"
@@ -209,6 +215,7 @@ const tableData = ref([]);
 const tableLoading = ref(false);
 const editor = ref();
 const notice = ref("");
+const failure = ref(null);
 const saveError = ref("");
 /** @param {Error} error 写请求异常。 @returns {string} 仅展示已知错误，未知结果不鼓励盲目重试。 */
 function writeMessage(error) {
@@ -232,10 +239,11 @@ onBeforeUnmount(() => { loadVersion += 1; });
 const loadData = async (query) => {
   const version = ++loadVersion;
   tableLoading.value = true;
+  const submitted = deepClone(query);
   try {
-    const submitted = deepClone(query);
     const result = await findList(submitted);
     if (version !== loadVersion) return;
+    failure.value = null;
     const records = Array.isArray(result?.data) ? result.data : [];
     queryState.total = Number.isFinite(result?.count) ? result.count : 0;
     submitted.total = queryState.total;
@@ -243,14 +251,19 @@ const loadData = async (query) => {
     if (queryState.pageNum > lastPage) {
       queryState.pageNum = lastPage;
       queryState.current = lastPage;
-      await loadData(queryState);
-      return;
+      return await loadData(queryState);
     }
     appliedQuery.value = submitted;
     tableData.value = records;
     return true;
   } catch (error) {
     if (version !== loadVersion) return;
+    const denied = [401, 403, 404].includes(error.status);
+    if (denied && props.personalViews) {
+      appliedQuery.value = null;
+      tableData.value = [];
+      queryState.total = 0;
+    }
     if (appliedQuery.value) {
       const last = deepClone(appliedQuery.value);
       Object.assign(queryState, {
@@ -258,22 +271,55 @@ const loadData = async (query) => {
         pageNum: last.pageNum, current: last.current, pageSize: last.pageSize,
       });
     }
-    ElNotification.error({
-      title: "数据加载失败",
-      message: error.message || "请检查网络连接、筛选条件或当前账号权限后重试。",
-    });
+    const message = error.message || "请检查网络连接、筛选条件或当前账号权限后重试。";
+    if (props.personalViews) {
+      const retry = !denied && (error.status >= 500 || (error.normalized && !error.status));
+      failure.value = { message: denied ? "记录不可用，请检查权限并刷新" : message, retry: retry ? submitted : null };
+    } else ElNotification.error({ title: "数据加载失败", message });
   } finally {
     if (version === loadVersion) tableLoading.value = false;
   }
 };
 
 /**
+ * @returns {Promise<void>} 仅重试最后一次临时失败的读请求，保留用户随后填写的新输入，不重复写入。
+ */
+async function retryQuery() {
+  const retry = failure.value?.retry;
+  if (!retry || tableLoading.value) return;
+  if (retry.sort && !visibleColumns.value.some((column) => column.key === retry.sort.field)) {
+    failure.value = { message: "排序列已隐藏，请先恢复列" };
+    return;
+  }
+  Object.assign(queryState, deepClone(retry), { exact: retry.exact, sort: retry.sort });
+  await loadData(queryState);
+}
+
+/**
+ * @param {object} snapshot 检索助手保存的条件、排序和分页。
+ * @param {boolean} execute 是否用最新授权恢复查询，false 只调整草稿。
+ * @returns {Promise<void>} 失败不替换当前输入和成功结果。视图列布局沿用当前配置。
+ */
+async function recall(snapshot, execute) {
+  if (!props.personalViews || tableLoading.value) return;
+  if (execute) {
+    Object.assign(queryState, {
+      pageNum: snapshot.pageNum, current: snapshot.pageNum, pageSize: snapshot.pageSize,
+      where: deepClone(snapshot.where), sort: snapshot.sort || undefined, exact: snapshot.exact,
+    });
+    if (!await loadData(queryState)) return;
+  }
+  draft.value = deepClone(snapshot.where);
+  restored.value = { sort: snapshot.sort, exact: snapshot.exact, expanded: !execute };
+}
+
+/**
  * 应用筛选并从第一页查询，避免旧页码导致匹配记录不可见。
- * @param {{exact?:object,sort?:object}} [options] 文本精确匹配选项和排序，默认包含匹配及创建时间倒序。
+ * @param {{where?:object,exact?:object,sort?:object}} [options] 文本精确匹配选项和排序，默认包含匹配及创建时间倒序。
  * @returns {Promise<void>} 更新统一分页状态并加载数据，失败由 loadData 提示。
  */
 const handleQuery = async (options = {}) => {
-  queryState.where = deepClone(draft.value);
+  queryState.where = deepClone(options.where || draft.value);
   queryState.exact = deepClone(options.exact || {});
   queryState.sort = options.sort ? { ...options.sort } : undefined;
   queryState.pageNum = 1;
@@ -482,6 +528,7 @@ defineExpose({ loadData, queryState, tableData });
 .page-notice {
   margin: 0;
   color: var(--app-text);
+  line-height: 1.8;
   overflow-wrap: anywhere;
 }
 </style>
