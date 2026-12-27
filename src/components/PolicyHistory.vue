@@ -53,7 +53,7 @@
 
 <script setup>
 import { computed, ref, watch } from "vue";
-import { ElMessage, ElMessageBox } from "element-plus";
+import { ElMessageBox } from "element-plus";
 import { intakeRequest } from "@/service/base.service";
 import { parsePolicy } from "@/utils/policy.mjs";
 
@@ -141,7 +141,6 @@ async function apply() {
     const next = await intakeRequest(props.query, "applyPolicy", { ...payload(), fingerprint: diff.value.fingerprint });
     diff.value = past.value = file.value = null;
     emit("saved", next);
-    ElMessage.success("规则已更新为版本 " + next.revision);
   });
 }
 </script>

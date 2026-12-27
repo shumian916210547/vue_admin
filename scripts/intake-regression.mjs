@@ -16,3 +16,17 @@ assert.throws(() => parsePolicy(JSON.stringify({ ...policy, tenant: "x" })));
 assert.throws(() => parsePolicy(JSON.stringify({ ...policy, fields: [{ key: "stock", type: "Pointer" }] })));
 assert.throws(() => parsePolicy("x"));
 console.log("PASS 规则包本地解析、额外属性、非法类型与非 JSON 拒绝");
+
+import { draftRows, project, matchLines } from "../src/utils/repairs.mjs";
+const source = [["忽略", "0", ""], ["私密", "0", " "], ["无", "01", "否"]];
+const draft = draftRows(source);
+draft[0].held = true;
+draft[2].values[1] = "1";
+assert.equal(source[2][1], "01");
+assert.deepEqual(matchLines(draft, 2, "", "x"), [2]);
+assert.deepEqual(matchLines(draft, 1, "0", "1"), [2]);
+assert.deepEqual(matchLines(draft, 1, "0", "0"), []);
+const map = ["", "qty", "state"];
+assert.deepEqual(project(draft, map), { lines: [2, 3], cells: [["0", " "], ["1", "否"]] });
+assert.deepEqual(project(draft, map, true), { lines: [1], cells: [["0", ""]] });
+console.log("PASS 原稿隔离、暂缓分流、行号还原、空白填补、精确替换和忽略列剔除");
