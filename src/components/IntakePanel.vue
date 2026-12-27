@@ -106,6 +106,11 @@
             <p v-if="report" role="status">检查 {{ report.total }} 条，发现 {{ report.issues.length }} 项问题，规则版本 {{ report.revision }}</p>
           </template>
           <template v-if="tab === 'history'">
+            <details v-if="references" open class="receipt">
+              <summary>本次入账行号与记录标识</summary>
+              <p>批次 {{ references.batch }}。仅保留到本次关闭或下次提交。请与授权人员核对原数据行后再转交标识。</p>
+              <p v-for="row in references.items" :key="row.id">原数据行 {{ row.line }} · <code>{{ row.id }}</code></p>
+            </details>
             <p>最近 30 批本人回执。处理中或待核实时，请先核对原表，禁止重复提交。</p>
             <el-button size="small" :loading="working" @click="history">刷新回执</el-button>
             <article v-for="row in receipts" :key="row.id">
@@ -156,6 +161,7 @@ function changeColumn(row) {
   if (!allowedRules(row, info.value.columns, info.value.extendedRules).some(([kind]) => kind === row.kind)) row.kind = "required";
 }
 const notice = ref("");
+const references = ref(null);
 const shown = ref(false), working = ref(false), failure = ref(""), info = ref(null), tab = ref("");
 const text = ref(""), mapping = ref([]), organization = ref(""), sheet = ref(null), checked = ref(null);
 const rows = ref([]), sheetVersion = ref(0), repair = ref(null);
@@ -185,6 +191,7 @@ async function run(action) {
   failure.value = "";
   try { await action(); }
   catch (error) {
+    if ([401, 403, 404].includes(error.status)) { references.value = null; receipts.value = []; }
     failure.value = error.normalized && [400, 409, 422, 503].includes(error.status) ? error.message :
       error.normalized ? "未能确认结果，请核对权限、服务版本和回执后再操作。" : error.message;
   } finally { working.value = false; }
@@ -201,7 +208,7 @@ function open() {
   });
 }
 /** @returns {void} 销毁输入、预览、最近结果和敏感内容。 */
-function reset() { notice.value = ""; info.value = null; rules.value = []; receipts.value = []; report.value = null; empty(); organization.value = ""; }
+function reset() { references.value = null; notice.value = ""; info.value = null; rules.value = []; receipts.value = []; report.value = null; empty(); organization.value = ""; }
 /** @param {string} value 标签名。 @returns {void} 不自动发送源数据。 */
 function choose(value) { notice.value = ""; failure.value = ""; tab.value = value; if (value === "history") history(); }
 /** @returns {void} 清空文本和关联映射。 */
@@ -271,9 +278,14 @@ async function submit() {
   if (ticket !== checked.value?.ticket) return;
   if (!checked.value?.ticket) return;
   run(async () => {
+    const lines = [...selection.value.lines];
+    references.value = null;
     const body = { ...payload(), ticket: checked.value.ticket };
     checked.value = null;
     const receipt = await intakeRequest(props.query, "commit", body);
+    if (receipt.state === "committed" && Array.isArray(receipt.rowIds) && receipt.rowIds.length === lines.length) {
+      references.value = { batch: receipt.id, items: receipt.rowIds.map((id, i) => ({ id, line: lines[i] })) };
+    }
     empty();
     emit("changed");
     notice.value = "已新增 " + receipt.quantity + " 条";
@@ -344,4 +356,8 @@ article { padding: 10px 0; border-bottom: 1px solid var(--app-border-soft); }
 .intake__scroll { overflow: auto; max-height: 32vh; margin-bottom: 12px; }
 table { border-collapse: collapse; width: 100%; }
 th, td { min-width: 85px; text-align: left; padding: 7px; border: 1px solid var(--app-border-soft); }
+.receipt { margin-block: 8px; padding: 10px; border: 1px solid var(--app-border); border-radius: var(--app-radius-sm); overflow-wrap: anywhere; }
+.receipt p { margin-block: 6px; }
+.receipt summary { cursor: pointer; color: var(--app-ink); }
+.receipt code { user-select: all; }
 </style>
