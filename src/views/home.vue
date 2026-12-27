@@ -30,34 +30,35 @@
         </div>
       </div>
 
-      <aside class="weather-card" aria-label="实时天气">
+      <aside v-if="weatherConfig.enabled" class="weather-card" aria-label="实时天气">
         <div class="weather-card__heading">
           <span><el-icon><Cloudy /></el-icon> 实时天气</span>
-          <el-tooltip content="刷新天气">
-            <button
-              class="weather-card__refresh"
-              type="button"
-              aria-label="刷新天气"
-              :disabled="weatherLoading"
-              @click="loadWeather"
-            >
-              <el-icon :class="{ 'is-loading': weatherLoading }"><Refresh /></el-icon>
-            </button>
-          </el-tooltip>
+          <button v-if="weatherLoading || weather || weatherError" class="weather-choice" @click="resetWeather">
+            {{ weatherLoading ? "取消查询" : "清除天气" }}
+          </button>
         </div>
-        <div class="weather-card__main">
-          <span class="weather-card__icon-wrap" aria-hidden="true">
-            <el-icon class="weather-card__icon"><Cloudy /></el-icon>
-          </span>
-          <strong>{{ weather.temperature === null ? "--" : `${weather.temperature}°` }}</strong>
-          <span>{{ weather.description }}</span>
+        <div class="weather-options">
+          <select v-model="source" aria-label="天气位置来源" :disabled="weatherLoading" @change="resetWeather">
+            <option value="config">默认城市 · {{ weatherConfig.location }}</option>
+            <option v-if="weatherConfig.allowDevice" value="device">设备附近</option>
+            <option v-if="weatherConfig.allowIp" value="ip">IP 所在城市</option>
+          </select>
+          <button type="button" class="weather-choice" :disabled="weatherLoading" @click="loadWeather">
+            {{ weatherLoading ? "查询中…" : weather ? "刷新天气" : "查询天气" }}
+          </button>
         </div>
-        <div class="weather-card__details">
-          <span><el-icon><Location /></el-icon> {{ weather.location }}</span>
-          <span>风速 {{ weather.windSpeed === null ? "--" : `${weather.windSpeed} km/h` }}</span>
+        <p class="weather-card__notice">{{ weatherNotice }}</p>
+        <p v-if="weatherError" role="alert" class="weather-card__notice">{{ weatherError }}</p>
+        <div v-if="weather" role="status">
+          <div class="weather-card__main">
+            <strong>{{ weather.temperature == null ? "--" : `${weather.temperature}°` }}</strong>
+            <span>{{ weather.description }}</span>
+          </div>
+          <div class="weather-card__details">
+            <span>{{ weather.location }}</span><span>风速 {{ weather.windSpeed == null ? "--" : `${weather.windSpeed} km/h` }}</span>
+          </div>
+          <p class="weather-card__notice">{{ weatherUpdateText }}</p>
         </div>
-        <p v-if="weatherError" class="weather-card__notice">{{ weatherError }}</p>
-        <p v-else class="weather-card__notice">{{ weatherUpdateText }}</p>
       </aside>
     </section>
 
@@ -154,7 +155,7 @@
       </article>
     </section>
 
-    <section class="location-panel">
+    <section v-if="mapEnabled" class="location-panel">
       <header class="dashboard-panel__header">
         <div>
           <span class="dashboard-panel__eyebrow">位置服务</span>
@@ -162,16 +163,16 @@
         </div>
         <div class="location-panel__actions">
           <span :class="['location-panel__status', { 'location-panel__status--error': mapMessage }]">
-            <span></span>{{ mapMessage || (mapLoading ? "正在加载地图" : "地图已就绪") }}
+            <span></span>{{ mapMessage || (mapLoading ? "正在加载地图" : mapRequested ? "地图已就绪" : "加载将连接高德地图") }}
           </span>
           <el-button size="small" :loading="mapLoading" @click="refreshMap">
             <template #icon><el-icon><Refresh /></el-icon></template>
-            重载地图
+            {{ mapRequested ? "重载地图" : "加载地图" }}
           </el-button>
         </div>
       </header>
 
-      <div class="location-panel__canvas">
+      <div v-if="mapRequested" class="location-panel__canvas">
         <div id="dashboardMap" class="location-panel__map"></div>
         <div v-if="mapLoading" class="location-panel__overlay">
           <span class="page-loading__indicator">
@@ -202,7 +203,6 @@ import {
   Timer,
   TrendCharts,
 } from "@element-plus/icons-vue";
-import AMapLoader from "@amap/amap-jsapi-loader";
 import DeskTasks from "@/components/DeskTasks.vue";
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 
@@ -228,20 +228,27 @@ const EMPTY_OVERVIEW = Object.freeze({
 const weatherConfig = getWeatherRuntimeConfig();
 const { toPage } = Mixins();
 const overview = ref({ ...EMPTY_OVERVIEW });
-const weather = ref({
-  location: weatherConfig.location,
-  locationSource: "config",
-  temperature: null,
-  weatherCode: null,
-  description: "正在获取天气",
-  windSpeed: null,
-  observedAt: null,
+const weather = ref(null);
+const source = ref("config");
+const mapEnabled = window.__SHUMIAN_CONFIG__?.mapEnabled !== false;
+const mapRequested = ref(false);
+let disposed = false;
+let pendingWeather;
+/** @param {string} url 公开 URL，可能为相对路径。@returns {string} 仅展示服务主机，不展示查询参数。 */
+function host(url) {
+  try { return new URL(url, window.location.origin).host || "未配置"; } catch { return "地址异常"; }
+}
+const weatherNotice = computed(() => {
+  const service = host(weatherConfig.apiBase);
+  if (source.value === "device") return `仅本次请求设备定位，坐标保留两位小数后发送给 ${service}。拒绝后不改用 IP。`;
+  if (source.value === "ip") return `先访问 ${host(weatherConfig.ipApi)} 估算城市，再向 ${service} 发送两位小数的坐标。`;
+  return `仅按配置城市查询 ${service}，不申请设备定位。服务方可见请求 IP。`;
 });
 const dashboardLoading = ref(true);
 const healthCard = ref(null);
 const refreshing = ref(false);
 const overviewError = ref("");
-const weatherLoading = ref(true);
+const weatherLoading = ref(false);
 const weatherError = ref("");
 const currentTime = ref(new Date());
 const mapLoading = ref(false);
@@ -345,27 +352,34 @@ const loadOverview = async () => {
   }
 };
 
-/**
- * 调用无密钥天气服务获取当前配置城市的实时天气；服务不可达时不影响业务统计和导航。
- * @returns {Promise<void>} 请求完成后更新天气卡片或展示降级说明。
- */
-const loadWeather = async () => {
-  weatherLoading.value = true;
+/** @returns {void} 取消旧请求并清除本页定位结果。设备定位本身不可撤销，迟到回调不得再发起请求。 */
+function resetWeather() {
+  pendingWeather?.abort();
+  pendingWeather = null;
+  weatherLoading.value = false;
+  weather.value = null;
   weatherError.value = "";
+}
+
+/** @returns {Promise<void>} 仅用户点击时调用所选位置来源，不自动重试，不阻塞业务数据。 */
+async function loadWeather() {
+  if (weatherLoading.value || disposed || !weatherConfig.enabled) return;
+  resetWeather();
+  const controller = new AbortController();
+  pendingWeather = controller;
+  weatherLoading.value = true;
   try {
-    weather.value = await getCurrentWeather();
+    const result = await getCurrentWeather({ source: source.value, signal: controller.signal });
+    if (pendingWeather === controller) weather.value = result;
   } catch {
-    weather.value = {
-      ...weather.value,
-      description: "天气服务不可用",
-      temperature: null,
-      windSpeed: null,
-    };
-    weatherError.value = "无法连接天气服务，可稍后重试。";
+    if (pendingWeather === controller) weatherError.value = "本次查询未完成，未切换定位方式。可稍后重试或选择其他来源。";
   } finally {
-    weatherLoading.value = false;
+    if (pendingWeather === controller) {
+      pendingWeather = null;
+      weatherLoading.value = false;
+    }
   }
-};
+}
 
 /**
  * 初始化首页保留的位置服务地图。缺少运行时 Key 时显示明确配置指引而不影响其他首页组件。
@@ -381,7 +395,10 @@ const initMap = async () => {
   mapLoading.value = true;
   mapMessage.value = "";
   try {
-    const AMap = await AMapLoader.load({ key: mapKey, version: "2.0", plugins: [] });
+    const { default: loader } = await import("@amap/amap-jsapi-loader");
+    if (disposed) return;
+    const AMap = await loader.load({ key: mapKey, version: "2.0", plugins: [] });
+    if (disposed) return;
     map = new AMap.Map("dashboardMap", {
       center: [weatherConfig.longitude, weatherConfig.latitude],
       zoom: 10,
@@ -392,7 +409,7 @@ const initMap = async () => {
       map?.addControl(new AMap.Scale());
     });
   } catch (error) {
-    mapMessage.value = error?.message || "地图暂时无法加载，请检查网络和地图服务配置。";
+    mapMessage.value = "地图暂时无法加载，请检查网络和地图服务配置。";
   } finally {
     mapLoading.value = false;
   }
@@ -403,20 +420,25 @@ const initMap = async () => {
  * @returns {Promise<void>} 旧地图释放、DOM 就绪并完成新地图初始化后结束。
  */
 const refreshMap = async () => {
+  if (!mapEnabled || mapLoading.value || disposed) return;
+  mapRequested.value = true;
   map?.destroy?.();
   map = null;
   await nextTick();
-  await initMap();
+  if (!disposed) await initMap();
 };
 
 /**
- * 同时刷新 BFF 登录统计、天气和基础服务状态，并将按钮 loading 状态限定在本次操作期间。
+ * 同时刷新 BFF 登录统计和基础服务状态，天气、定位和地图由用户单独控制，并将按钮 loading 状态限定在本次操作期间。
  * @returns {Promise<void>} 所有独立请求均完成（成功或降级）后结束。
  */
 const refreshDashboard = async () => {
   refreshing.value = true;
-  await Promise.all([loadOverview(), loadWeather(), healthCard.value?.refresh()]);
-  refreshing.value = false;
+  try {
+    await Promise.all([loadOverview(), healthCard.value?.refresh()]);
+  } finally {
+    refreshing.value = false;
+  }
 };
 
 /**
@@ -440,15 +462,9 @@ const currentDateLabel = computed(() =>
   }).format(currentTime.value)
 );
 const lastLoginText = computed(() => `最近登录：${formatDateTime(overview.value.lastLoginAt)}`);
-const weatherUpdateText = computed(() =>
-  weather.value.observedAt
-    ? `数据更新于 ${formatDateTime(weather.value.observedAt)}`
-    : weather.value.locationSource === "device"
-      ? "已使用设备原生定位"
-      : weather.value.locationSource === "ip"
-        ? "已使用 IP 城市定位"
-        : "使用运行时城市配置"
-);
+const weatherUpdateText = computed(() => weather.value?.observedAt
+  ? `观测时间 ${weather.value.observedAt.replace("T", " ")}（${weather.value.zone || "服务当地时间"}）`
+  : "服务未提供观测时间");
 const loginDaySet = computed(() => new Set(Array.isArray(overview.value.loginDays) ? overview.value.loginDays : []));
 
 /**
@@ -540,11 +556,12 @@ onMounted(async () => {
     currentTime.value = new Date();
   }, 30_000);
   await nextTick();
-  void initMap();
   await refreshDashboard();
 });
 
 onBeforeUnmount(() => {
+  disposed = true;
+  resetWeather();
   if (clockTimer) window.clearInterval(clockTimer);
   map?.destroy?.();
   map = null;
@@ -552,6 +569,25 @@ onBeforeUnmount(() => {
 </script>
 
 <style lang="scss" scoped>
+.weather-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-block: 12px 6px;
+  select { flex: 1 1 120px; min-width: 0; max-width: 100%; }
+}
+.weather-choice, .weather-options select {
+  min-height: 34px;
+  padding: 5px 8px;
+  border-radius: var(--app-radius-xs);
+  background: var(--app-surface);
+  color: var(--app-ink);
+  border: 1px solid var(--app-border);
+  cursor: pointer;
+}
+.weather-card__notice { overflow-wrap: anywhere; }
+.weather-card__details { flex-wrap: wrap; }
+
 .workspace-dashboard {
   display: grid;
   min-width: 0;
