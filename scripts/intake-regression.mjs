@@ -75,3 +75,22 @@ assert.deepEqual(repeats.warnings, [4]);
 assert.throws(() => parseSheet("名\n" + "甲".repeat(22000), ","));
 assert.equal(parseSheet("名\n" + "甲".repeat(21844), ",").cells.length, 1);
 console.log("PASS 草稿整理的空行与暂缓断点、零值、文本千分位、实际日历、转码冲突与交换、分列保护、重复行和多字节边界");
+
+{
+  const current = [...fields, { key: "active", type: "Boolean" }];
+  assert(!allowedRules(pair,current,true).some(([kind]) => kind === "pairUnique"));
+  assert(allowedRules(pair,current,true,true).some(([kind]) => kind === "pairUnique"));
+  assert.deepEqual(related({ key: "amount", kind: "whenTrue" },current), [current[3]]);
+  assert.deepEqual(related({ key: "amount", kind: "same" },current), [current[1]]);
+  assert(!allowedRules(pair,current,true,true).some(([kind]) => kind === "code"));
+  const changed = { ...combined, rules: [{ ...pair, kind: "pairUnique" }] };
+  assert.deepEqual(parsePolicy(JSON.stringify(changed)),changed);
+  assert.throws(() => parsePolicy(JSON.stringify({ ...changed, fields: fields.slice(0,1) })));
+  console.log("PASS 业务规则能力协商、组合包引用、同型确认与是非条件选列");
+}
+import { conflicts } from "../src/utils/policy.mjs";
+assert.equal(conflicts([{ key: "x",kind: "same",value: "y" }, { key: "y",kind: "different",value: "x" }]).length,1);
+assert.equal(conflicts([{ key: "x",kind: "exclusive",value: "y" }, { key: "y",kind: "requiredWith",value: "x" }]).length,1);
+assert.deepEqual(conflicts([{ key: "x",kind: "prefix",value: "P" }, { key: "x",kind: "oneOf",value: "PA|XB" }]),[]);
+assert.equal(conflicts([{ key: "x",kind: "prefix",value: "P" }, { key: "x",kind: "oneOf",value: "A|XB" }]).length,1);
+console.log("PASS 规则草稿反向矛盾、条件必填与互斥、枚举前缀交集");

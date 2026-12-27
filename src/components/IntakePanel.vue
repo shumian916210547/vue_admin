@@ -63,20 +63,21 @@
             :current="info.policy" :choices="choices" @lock="working = $event" @saved="updated" />
           <template v-if="tab === 'rules'">
             <p>企业规则版本 {{ info.policy.revision }}。导入时执行，也可检查当前查询。单条编辑沿用原有校验。重复检查仅覆盖当前授权范围，不是数据库唯一约束。</p>
+            <p v-if="info.businessRules">两列组合在两项均有值时查重，每表限一组。编码用 A 表示英文大写，9 表示数字，可带 - _ / . 分隔，最多 64 位。格式字符包含部分语言连接符。</p>
             <p v-if="info.extendedRules">零和否都是已填。比较只核对两列都有值的行。周一至周五按 UTC 判断，未扣除节假日。含新方式的规则请使用配套版本维护。</p>
             <div v-for="(row, index) in rules" :key="index" class="intake__tools">
               <select v-model="row.key" @change="changeColumn(row)" aria-label="规则字段" :disabled="!info.admin">
                 <option v-for="col in info.columns" :key="col.key" :value="col.key">{{ col.label }} · {{ col.type }}</option>
               </select>
               <select v-model="row.kind" @change="row.value = ''" aria-label="检查方式" :disabled="!info.admin">
-                <option v-for="[id, title] in allowedRules(row, info.columns, info.extendedRules)" :key="id" :value="id">{{ title }}</option>
+                <option v-for="[id, title] in allowedRules(row, info.columns, info.extendedRules, info.businessRules)" :key="id" :value="id">{{ title }}</option>
               </select>
               <select v-if="linkedRules.has(row.kind)" v-model="row.value" aria-label="关联字段" :disabled="!info.admin">
                 <option value="">选择另一列</option>
                 <option v-for="col in related(row, info.columns)" :key="col.key" :value="col.key">{{ col.label }} · {{ col.key }}</option>
               </select>
-              <el-input v-else-if="!['required','unique','weekday'].includes(row.kind)" v-model="row.value" aria-label="规则参数" :disabled="!info.admin"
-                :placeholder="row.kind === 'oneOf' ? '用 | 分隔' : row.kind === 'prefix' ? '请输入字面前缀' : row.kind === 'step' ? '正数，如 0.25' : '请输入数值'" maxlength="160" />
+              <el-input v-else-if="!['required','unique','weekday','monthEnd','plainText'].includes(row.kind)" v-model="row.value" aria-label="规则参数" :disabled="!info.admin"
+                :placeholder="row.kind === 'code' ? '如 AA-9999' : row.kind === 'oneOf' ? '用 | 分隔' : row.kind === 'prefix' ? '请输入字面前缀' : row.kind === 'step' ? '正数，如 0.25' : '请输入数值'" maxlength="160" />
               <el-button v-if="info.admin" size="small" text @click="rules.splice(index,1)">移除规则</el-button>
             </div>
             <div v-if="info.admin" class="intake__tools">
@@ -85,6 +86,10 @@
               <el-button size="small" type="primary" @click="saveRules">保存企业规则</el-button>
               <el-button size="small" text @click="restore">放弃修改</el-button>
             </div>
+            <aside v-if="info.admin && diagnoses.length" role="status">
+              <strong>草稿冲突提示</strong>
+              <p v-for="warning in diagnoses" :key="warning">{{ warning }}</p>
+            </aside>
             <template v-if="trial">
               <p role="status">试算 {{ trial.total }} 条，新增 {{ trial.added }} 项，解除 {{ trial.resolved }} 项，持续 {{ trial.retained }} 项。未保存。</p>
               <p>对比当前版本与草稿。仅检查当前查询，最多 500 条。行号、字段和规则类型均相同计为持续。</p>
@@ -148,7 +153,7 @@ import IntakeRepair from "@/components/IntakeRepair.vue";
 import { draftRows, project } from "@/utils/repairs.mjs";
 import PolicyHistory from "@/components/PolicyHistory.vue";
 import { intakeRequest } from "@/service/base.service";
-import { ruleChoices as choices, linkedRules, related, allowedRules } from "@/utils/policy.mjs";
+import { ruleChoices as choices, linkedRules, related, allowedRules, conflicts } from "@/utils/policy.mjs";
 import { CsvSheet } from "@/utils/csv";
 import { align, parseSheet } from "@/utils/intake.mjs";
 
@@ -158,9 +163,10 @@ const states = { processing: "处理中", committed: "已入账", uncertain: "�
 /** @param {object} row 当前规则草稿。 @returns {void} 换字段时清除旧参数及不兼容的检查方式。 */
 function changeColumn(row) {
   row.value = "";
-  if (!allowedRules(row, info.value.columns, info.value.extendedRules).some(([kind]) => kind === row.kind)) row.kind = "required";
+  if (!allowedRules(row, info.value.columns, info.value.extendedRules, info.value.businessRules).some(([kind]) => kind === row.kind)) row.kind = "required";
 }
 const notice = ref("");
+const diagnoses = computed(() => conflicts(rules.value));
 const references = ref(null);
 const shown = ref(false), working = ref(false), failure = ref(""), info = ref(null), tab = ref("");
 const text = ref(""), mapping = ref([]), organization = ref(""), sheet = ref(null), checked = ref(null);
