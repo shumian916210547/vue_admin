@@ -296,3 +296,24 @@ assert.deepEqual(captureView({
   exact: { title: true }, columns: ["count", "title"], density: "large", pageSize: 20, sort: null,
 });
 console.log("PASS 个人视图保留零值、布尔及精确条件，排除空条件、页码和元数据");
+
+const desk = loadSource("service/desk.js", { "@/service/api-client": {}, vue: {} });
+const menu = { path: "ops", name: "业务", menu: true, children: [
+  { menu: true, path: "member", objectId: "a", name: "成员" },
+  { menu: false, path: "hidden", objectId: "b" },
+  { menu: true, path: "../escape", objectId: "c" },
+  { menu: true, path: "revoked", objectId: "d" },
+] };
+assert.deepEqual(desk.deskPages([menu], ["a", "b", "c"]), [{ id: "a", group: "业务", name: "成员", path: "/ops/member" }]);
+assert.deepEqual(desk.deskPages([{ ...menu, menu: false }], null), []);
+const agenda = [
+  { title: "A", done: false, due: "2026-12-26", priority: "normal" },
+  { title: "B", done: false, due: "2026-12-26", priority: "high" },
+  { title: "C", done: true, due: "2026-12-01" },
+  { title: "D", done: false, due: "" },
+];
+assert.deepEqual(desk.taskList(agenda, "2026-12-26", "today").map((item) => item.title), ["B", "A"]);
+assert.equal(desk.taskList(agenda, "2026-12-26", "late").length, 0);
+assert.equal(desk.taskList(agenda, "2026-12-27", "late").length, 2);
+assert.equal(agenda[0].title, "A");
+console.log("PASS 工作台隐藏菜单、错误路径、撤权、日期边界与优先级排序");

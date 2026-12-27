@@ -61,6 +61,8 @@
 
     <SystemHealthCard ref="healthCard" />
 
+    <DeskTasks :now="currentTime" />
+
     <section class="login-stats" aria-label="登录与活跃统计" :aria-busy="dashboardLoading">
       <header class="login-stats__header">
         <div>
@@ -130,9 +132,9 @@
         <header class="dashboard-panel__header">
           <div>
             <span class="dashboard-panel__eyebrow">快捷入口</span>
-            <h2>常用入口</h2>
+            <h2>{{ pins.length ? "我的固定入口" : "常用入口" }}</h2>
           </div>
-          <el-icon class="dashboard-panel__header-icon"><Grid /></el-icon>
+          <el-button size="small" @click="opened = true">搜索与固定</el-button>
         </header>
         <div class="quick-action-grid">
           <button
@@ -199,7 +201,8 @@ import {
   TrendCharts,
 } from "@element-plus/icons-vue";
 import AMapLoader from "@amap/amap-jsapi-loader";
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
+import DeskTasks from "@/components/DeskTasks.vue";
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 
 import SystemHealthCard from "@/components/SystemHealthCard.vue";
 import { Mixins } from "@/mixins";
@@ -297,7 +300,7 @@ const formatSessionDuration = (startedAt, now) => {
 const collectQuickActions = (moduleList) => {
   const actions = [];
   for (const module of moduleList || []) {
-    if (module.path === "home") continue;
+    if (module.path === "home" || module.menu === false) continue;
     if (module.children?.length) {
       for (const child of module.children) {
         if (child.menu !== false && child.path && module.path) {
@@ -508,8 +511,14 @@ const statisticCards = computed(() => [
     tone: "violet",
   },
 ]);
+const { pins, opened, pages: deskPages, state: deskState } = inject("desk");
 const quickActions = computed(() => {
-  const actions = collectQuickActions(store.getters["GET_MODULES"]);
+  if (pins.value.length) return pins.value.map((item) => ({
+    path: item.path, name: item.name, pageKey: "chil" + item.id, description: item.group,
+  }));
+  const actions = deskState.value ? deskPages.value.slice(0, 6).map((item) => ({
+    path: item.path, name: item.name, pageKey: "chil" + item.id, description: item.group,
+  })) : collectQuickActions(store.getters["GET_MODULES"]);
   return actions.length
     ? actions
     : [
