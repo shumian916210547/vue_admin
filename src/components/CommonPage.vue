@@ -30,6 +30,7 @@
         @apply="restoreView" @reload="reloadViews" @update="workspace = $event" @layout="appearance = $event"
       >
         <RecordAnalysis :fields="fields" :columns="visibleColumns" :query="appliedQuery" :busy="tableLoading" />
+        <IntakePanel :query="appliedQuery" :busy="tableLoading" @changed="loadData(queryState)" />
       </TableViews>
     </template>
     <template
@@ -71,6 +72,7 @@ import TableViews from "@/components/TableViews.vue";
 import { fetchViews } from "@/service/views";
 import { computed, onBeforeUnmount, provide, reactive, ref } from "vue";
 import { ElNotification } from "element-plus";
+import IntakePanel from "@/components/IntakePanel.vue";
 import RecordAnalysis from "@/components/RecordAnalysis.vue";
 import CommonTable from "@/components/CommonTable.vue";
 import CommonForm from "@/components/CommonForm.vue";
