@@ -121,12 +121,21 @@ const buildListQuery = (query, where = {}) => {
         if (hasFilterValue(low) && hasFilterValue(high) && low > high) throw new Error("最小值不能大于最大值。");
         if (hasFilterValue(low)) table.greaterThanOrEqualTo(key, low);
         if (hasFilterValue(high)) table.lessThanOrEqualTo(key, high);
+      } else if (field?.type === "String" && field.editComponent === "ElInput" && Array.isArray(filters[key])) {
+        if (filters[key].length > 30 || filters[key].some((item) => typeof item !== "string" || !item.trim() || item.length > 200 || /[\x00\r\n]/.test(item))) {
+          throw new Error("清单最多 30 行不同文本，每行最多 200 字");
+        }
+        table.containedIn(key, filters[key]);
       } else if (field?.type === "String" && query.exact?.[key] === true) {
         table.equalTo(key, filters[key]);
       } else if (field?.type === "Date") {
         const value = filters[key];
         if (Array.isArray(value)) {
-          if (value.length !== 2 || value.some((item) => !hasFilterValue(item))) return;
+          if (!value.some(hasFilterValue)) return;
+          if (value.length !== 2 || value.some((item) => !hasFilterValue(item) || !Number.isFinite(new Date(item).getTime()))) {
+            throw new Error("请同时填写有效的开始日期和结束日期");
+          }
+          if (new Date(value[0]) > new Date(value[1])) throw new Error("开始日期不能晚于结束日期");
           table.greaterThanOrEqualTo(key, new Date(value[0]));
           table.lessThanOrEqualTo(key, new Date(value[1]));
         } else {

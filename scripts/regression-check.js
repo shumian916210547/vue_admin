@@ -179,6 +179,27 @@ async function main() {
   assert.deepEqual(requests[0].data, { attributes: { count: 0 }, ifUpdatedAt: source.date.toISOString() });
   console.log("PASS 表单复用白名单、同值合并、三方分歧识别和带版本的单请求修改");
   requests.length = 0;
+  const lookup = loadSource("utils/lookup.js", {});
+  const leap = lookup.periodDates("previous", new Date(2024, 2, 31));
+  assert.deepEqual(leap.map(lookup.calendar), ["2024-02-01", "2024-02-29"]);
+  assert.equal(leap[1].getMilliseconds(), 999);
+  assert.deepEqual(lookup.periodDates("week", new Date(2026, 0, 1)).map(lookup.calendar), ["2025-12-26", "2026-01-01"]);
+  assert.throws(() => lookup.boundary("2026-02-29", 0));
+  assert.deepEqual(lookup.lines("a\r\n a \r\na\n\n"), ["a", " a "]);
+  let history = [];
+  for (let i = 0; i < 12; i++) history = lookup.remember(history, { where: { n: i, enabled: false } });
+  assert.equal(history.length, 8);
+  history = lookup.remember(history, { where: { enabled: false, n: 5 }, pageNum: 4, data: ["private"] });
+  assert.equal(history.length, 8);
+  assert.equal(history[0].pageNum, 4);
+  assert(!JSON.stringify(history).includes("private"));
+  const start = requests.length;
+  const queryFields = { at: { type: "Date" }, name: { type: "String", editComponent: "ElInput" } };
+  for (const where of [{ at: [leap[0], null] }, { at: [...leap].reverse() }, { name: [" "] }, { name: Array(31).fill("a") }]) {
+    await assert.rejects(service.findList({ className: "RegressionRecord", filterFilds: queryFields, where }));
+  }
+  assert.equal(requests.length, start);
+  console.log("PASS 跨月与闰日、自然日边界、历史去重与容量、不留行、部分区间和非法清单不发送请求");
   const all = await service.findAll("RegressionRecord", { active: false, rank: 0 });
   assert.equal(all.length, 1203);
   assert.equal(new Set(all.map((item) => item.objectId)).size, 1203);
