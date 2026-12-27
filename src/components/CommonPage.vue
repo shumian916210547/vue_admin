@@ -307,7 +307,7 @@ const loadData = async (query) => {
     }
     const message = error.message || "请检查网络连接、筛选条件或当前账号权限后重试。";
     if (props.personalViews) {
-      const retry = !denied && (error.status >= 500 || (error.normalized && !error.status));
+      const retry = !denied && (error.code === "PAGE_STALE" || error.status >= 500 || (error.normalized && !error.status));
       failure.value = { message: denied ? "记录不可用，请检查权限并刷新" : message, retry: retry ? submitted : null };
     } else ElNotification.error({ title: "数据加载失败", message });
   } finally {
@@ -382,6 +382,8 @@ const handleReset = async () => {
  */
 const handleTableChange = async (pageNum, pageSize) => {
   const nextPageNum = pageSize !== queryState.pageSize ? 1 : pageNum;
+  if ((nextPageNum - 1) * pageSize > 100000 ||
+      (nextPageNum === queryState.pageNum && pageSize === queryState.pageSize)) return;
   queryState.pageNum = nextPageNum;
   queryState.current = nextPageNum;
   queryState.pageSize = pageSize;

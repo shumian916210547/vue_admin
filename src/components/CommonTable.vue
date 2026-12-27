@@ -215,7 +215,10 @@
       </div>
     </div>
 
-    <div class="common-table__bottom list-page__bottom">
+    <div class="common-table__bottom list-page__bottom" :aria-busy="tableLoading">
+      <p v-if="limited" class="page-limit" role="status">
+        实际匹配 {{ totalRows }} 条 · 可翻阅前 {{ pageLimit }} 条，请收窄条件查看其余记录
+      </p>
       <el-pagination
         v-if="showPagination"
         class="common-table__pagination"
@@ -224,8 +227,9 @@
         :current-page="currentPage"
         :page-size="pageSize"
         :page-sizes="[10, 20, 50, 100]"
-        :total="Number(props.queryState?.total) || 0"
-        layout="total, sizes, prev, pager, next, jumper"
+        :total="Math.min(totalRows, pageLimit)"
+        :layout="limited ? 'sizes, prev, pager, next, jumper' : 'total, sizes, prev, pager, next, jumper'"
+        aria-label="记录翻页"
         @size-change="handlePageSizeChange"
         @current-change="handleCurrentChange"
       />
@@ -563,6 +567,9 @@ for (const className of relatedTables) {
 
 const currentPage = computed(() => Number(props.queryState?.current || props.queryState?.pageNum) || 1);
 const pageSize = computed(() => Number(props.queryState?.pageSize) || 10);
+const totalRows = computed(() => Number(props.queryState?.total) || 0);
+const pageLimit = computed(() => (Math.floor(100000 / pageSize.value) + 1) * pageSize.value);
+const limited = computed(() => totalRows.value > pageLimit.value);
 const showPagination = computed(() =>
   Boolean(props.queryState && Object.prototype.hasOwnProperty.call(props.queryState, "total"))
 );
@@ -685,6 +692,8 @@ const showPagination = computed(() =>
   gap: 4px;
 }
 
+.common-table__bottom { display: flex; min-width: 0; flex-flow: column; align-items: stretch; }
+.page-limit { font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; margin: 6px 0 0; color: var(--app-ink); }
 .common-table__pagination {
   flex: 0 0 auto;
   justify-content: flex-end;
@@ -692,6 +701,19 @@ const showPagination = computed(() =>
   padding: var(--app-space) 0 0;
 }
 
+@media (max-width: 576px) {
+  .common-table__pagination {
+    flex-wrap: wrap;
+    gap: 4px 0;
+    min-height: auto;
+    padding-top: 4px;
+    :deep(.el-pagination__sizes), :deep(.el-pagination__total), :deep(.el-pagination__jump) { margin: 0 6px 0 0; }
+    :deep(.el-pagination__jump) { order: -1; }
+    :deep(.el-pagination__sizes) { order: -2; }
+    :deep(.el-pagination__total) { order: -3; }
+    :deep(.el-pager li), :deep(button) { margin: 0 1px; }
+  }
+}
 @media (max-width: 991px) {
   .common-table__query-area,
   .common-table__filter-fields,

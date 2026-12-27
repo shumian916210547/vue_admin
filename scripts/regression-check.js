@@ -126,6 +126,7 @@ async function main() {
     if (failQuery) throw new Error("模拟网络失败");
     const { skip = 0, limit = 500 } = options.data;
     const data = Array.from({ length: Math.min(limit, Math.max(0, 1203 - skip)) }, (_, index) => ({ objectId: `row-${skip + index}` }));
+    if (paginationError === "same-page") data[1].objectId = data[0].objectId;
     if (paginationError === "missing" && skip > 0) return { data: [], count: 1203 };
     if (paginationError === "changed" && skip > 0) return { data, count: 1204 };
     if (paginationError === "duplicate" && skip > 0) data[0].objectId = "row-0";
@@ -153,6 +154,15 @@ async function main() {
   sessionStorage.removeItem("shumian_admin_auth_context");
   console.log("PASS 升级清除旧持久岗位与展开资料，保留本人邮箱、岗位和授权路由标识");
   const service = loadSource("service/base.service.js", mocks, cache);
+  for (const error of ["missing","same-page","invalid-id","invalid-count"]) {
+    paginationError = error;
+    await assert.rejects(service.findList({className:"RegressionRecord",pageNum:2,pageSize:10}),{code:"PAGE_STALE"});
+  }
+  paginationError = "";
+  const noSend = requests.length;
+  await assert.rejects(service.findList({className:"RegressionRecord",pageNum:10002,pageSize:10}),/页码/);
+  assert.equal(requests.length,noSend);
+  console.log("PASS 异常分页不误报成功，超界页不发送请求");
   const narrow = new Parse.Query("RegressionRecord");
   await narrow.first();
   assert.equal(requests.at(-1).data.resultMode,"rows");

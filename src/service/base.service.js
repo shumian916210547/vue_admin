@@ -190,9 +190,21 @@ export const findList = async (query, where = {}, signal) => {
   const { className, pageSize, pageNum } = query;
   if (!className) return new FindList();
   const table = buildListQuery(query, where);
-  table.limit(pageSize || 200);
-  table.skip((pageSize || 200) * (pageNum ? pageNum - 1 : 0));
+  const size = pageSize ?? 200;
+  const current = pageNum ?? 1;
+  const offset = size * (current - 1);
+  if (!Number.isSafeInteger(current) || !Number.isSafeInteger(size) || size <= 0 || current < 1 || size > 500 || offset > 100000) {
+    throw new Error("页码超出可读取范围，请收窄条件");
+  }
+  table.limit(size);
+  table.skip(offset);
   const { data, count } = await table.findWithCount(signal);
+  const ids = data.map(item => item.id);
+  // 正常删除末页最后一条时，允许空页交给上层校正，避免误判为失败。
+  if (!Number.isSafeInteger(count) || count < 0 || Math.min(size, Math.max(0,count-offset)) !== data.length ||
+      ids.some(id => typeof id !== "string" || !id) || new Set(ids).size !== data.length) {
+    throw Object.assign(new Error("页内记录或总数已变化，请重新查询"),{ code:"PAGE_STALE" });
+  }
   return new FindList(data.map((item) => item.toJSON()), count);
 };
 
