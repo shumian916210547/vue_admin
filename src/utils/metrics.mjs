@@ -8,6 +8,7 @@ export function issue(card) {
   if (!card.result) return "";
   const { samples, count } = card.result;
   if (!count) return "没有匹配行";
+  if (card.definition?.kind === "runway" && card.result.value === null && samples) return "没有今天或未来的日期";
   if (samples < count) return "缺少 " + (count - samples) + " 个样本";
   return "";
 }
