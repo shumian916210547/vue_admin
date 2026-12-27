@@ -655,3 +655,25 @@ console.log("PASS 不接受数组型字段类型和超出 UTF-8 字节限制的 
   assert.deepEqual(incoming(tables,"Stage"),[]);
   console.log("PASS 字段目录自引用和环不重复遍历，与自身比较无差异，必填禁用可定位");
 }
+
+{
+  const { taskCriteria, taskReview } = loadSource("utils/task-filter.mjs", {});
+  const tasks = [
+    { title: "首日", due: "2028-02-29", page: "a", estimate: 5, spent: 0 },
+    { title: "末日", due: "2028-03-06", page: null, estimate: 10, spent: 15 },
+    { title: "次日", due: "2028-03-07", page: "b" },
+    { title: "待安排", due: "", page: null, spent: 6 },
+  ];
+  /** @param {object} overrides 筛选输入。 @returns {object} 固定日历下的结果及可比工时。 */
+  const review = (overrides) => taskReview(tasks, { ...taskCriteria(), ...overrides }, "2028-02-29");
+  assert.deepEqual(review({ period: "week" }).rows, tasks.slice(0, 2));
+  assert.deepEqual(review({ period: "none" }).rows, [tasks[3]]);
+  assert.deepEqual(review({ period: "range", start: "2028-03-06", end: "2028-03-06" }).rows, [tasks[1]]);
+  assert(review({ period: "range", start: "2027-02-29", end: "2028-03-06" }).error);
+  assert.deepEqual(review({ linked: "none", rank: "short" }).rows, [tasks[1], tasks[3]]);
+  assert.deepEqual(review({ rank: "over" }).rows, [tasks[1], tasks[0], tasks[2], tasks[3]]);
+  assert.deepEqual(review({}).summary, { estimate: 15, spent: 21, estimated: 2, recorded: 3, comparable: 2, delta: 0 });
+  assert.deepEqual(review({ time: "empty" }).rows, [tasks[2]]);
+  assert.deepEqual(review({ linked: "id:b", time: "missing" }).rows, [tasks[2]]);
+  console.log("PASS 待办筛选闰日七天、起止边界、无日期、空工时、零实耗、按可比项求差与稳定次序");
+}
