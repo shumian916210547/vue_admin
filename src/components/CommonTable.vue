@@ -265,6 +265,7 @@
     </div>
 
     <CommonExport
+      :business="business"
       v-model="exportMap.show"
       :class-name="props.className"
       :display-name="displayName"

@@ -16,6 +16,7 @@
 
 ## 核心功能
 
+- 业务表导出支持交接标题、遮盖、结构化文件、清点单、分段预览与确认前复验。见 [导出说明](docs/SYSTEM_USAGE.md#业务数据交接)。
 - 业务列表支持精确清单、自然日和临时检索助手。参阅 [查询及历史](docs/SYSTEM_USAGE.md#业务检索与临时历史)。
 - 动态业务表支持连续录入、从本页参考行补空、改动核对与过期冲突处理。请配套升级两仓，详见 [业务表单](docs/SYSTEM_USAGE.md#业务表单与版本核对)。
 - 独立「摄像头管理」模块：`/camera/organizations`、`/camera/devices`、`/camera/members`、`/camera/video` 提供三类组织树、设备归属与筛选、成员授权、1–16分屏视频墙和个人监控视图。视频中心支持流畅/标准、拖拽设备、暂停恢复、全屏和断线重试，离页释放全部连接；旧 `/system/camera` 跳转设备管理。见 [独立模块指南](docs/CAMERA_WORKSPACE_GUIDE.md)。
