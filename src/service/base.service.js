@@ -299,3 +299,17 @@ export const readAnalysis = async (query, columns) => {
     data: { className: query.className, columns, filters: table.filters.filter((item) => item.field !== "company"), sort: table.sort },
   });
 };
+
+/**
+ * @param {object} query 列表最后成功提交的条件。 @param {string} action 固定的导入或检查操作。
+ * @param {object} payload 操作参数，仅检查已有数据时自动附带列表条件。 @returns {Promise<object>} 业务结果，失败交给调用方。
+ */
+export const intakeRequest = (query, action, payload = {}) => {
+  const data = { ...payload, className: query.className, action };
+  if (action === "scan") {
+    const table = buildListQuery(query);
+    data.filters = table.filters.filter((field) => field.field !== "company");
+    data.sort = table.sort;
+  }
+  return request({ method: "POST", url: "/intake", data });
+};
