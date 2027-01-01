@@ -19,9 +19,10 @@
             </label>
             <div class="work__line">
               <label>预计分钟<input v-model="estimate" aria-label="预计分钟" type="number" min="1" max="1440"></label>
-              <label>累计实耗<input v-model="spent" aria-label="累计实耗" type="number" min="0" max="100000"></label>
+              <label>累计实耗<input v-model="spent" :readonly="hasJournal" aria-label="累计实耗" type="number" min="0" max="100000"></label>
             </div>
-            <p>留空会清除该项数值。实耗是累计数，不累加，不会改变完成状态。</p>
+            <p v-if="hasJournal">累计实耗包含日记录，只能在记工簿调整。仍可在此修改预计分钟。</p>
+            <p v-else>留空会清除该项数值。实耗是累计数，不累加，不会改变完成状态。</p>
             <button type="button" @click="saveTime">保存工时</button>
           </template>
         </fieldset>
@@ -108,6 +109,7 @@ const total = computed(() => paired.value.reduce((sum, item) => {
 const choices = computed(() => tasks.value.filter(item => !item.done && !item.due && item.estimate));
 const unpriced = computed(() => tasks.value.filter(item => !item.done && !item.due && !item.estimate).length);
 const taskId = ref(""), estimate = ref(""), spent = ref(""), week = ref([]), exceptions = ref([]);
+const hasJournal = computed(() => Boolean(tasks.value.find(row => row.id === taskId.value)?.journal));
 const start = ref(props.today), count = ref(7), selected = ref([]), proposal = ref(null);
 /** @param {object} item 当前可见事项。 @returns {string} 名称、所属页面与日期。 */
 function describe(item) {

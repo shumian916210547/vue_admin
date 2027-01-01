@@ -33,6 +33,8 @@ const tasks = Array.from({length: 9}, (_, i) => ({
 }));
 tasks.push({id:"unrecorded",title:"未记实耗样例",page:null,done:false,priority:"normal"},
   {id:"finished",title:"已经完成样例",done:true,priority:"normal",spent:99});
+tasks[1].journal = { "2027-01-01": 1 };
+tasks[1].unallocated = null;
 /** @returns {Promise<void>} 两种宽度下验证生产 SPA 的导出，API 使用新建的合成夹具，无真实请求。 */
 async function main() {
   const server = await startServer();
@@ -60,7 +62,7 @@ async function main() {
           assert.equal(req.method(),"GET");
           refresh++;
           if(fail) return respond({},503);
-          return respond({revision:revision+(changed?1:0),tasks,tracking:false,pages:["qa-rows"],pins:[],recent:[],taskBatch:true});
+          return respond({revision:revision+(changed?1:0),tasks,tracking:false,pages:["qa-rows"],pins:[],recent:[],taskBatch:true,journalSupport:true,capacity:{week:[60,60,60,60,60,0,0],overrides:[]}});
         }
         if(url.pathname==="/api/data/query"){
           const q=req.postDataJSON();
@@ -72,6 +74,23 @@ async function main() {
       await page.goto(base+"/home");
       const desk=page.locator(".desk");
       await desk.getByRole("button",{name:"未完成 10",exact:true}).waitFor();
+      await desk.getByRole("button", { name: "记工簿" }).click();
+      const journal = page.getByRole("dialog", { name: "记工簿" });
+      await journal.getByRole("button", { name: "工时周报" }).click();
+      await journal.getByLabel("周内任一天").fill("2027-01-01");
+      await journal.getByText(/本周已记 1 分钟/).waitFor();
+      assert(await journal.locator(".journal").evaluate(el => el.scrollWidth <= el.clientWidth + 2));
+      changed = true;
+      await journal.getByRole("button", { name: "下载本周记工明细 CSV" }).click();
+      await page.locator(".el-message-box").getByRole("button", { name: "确认", exact: true }).click();
+      await journal.getByText("周报已有变化，请核对后重试。").waitFor();
+      assert.equal(downloads, 0);
+      await page.keyboard.press("Escape");
+      await journal.waitFor({ state: "hidden" });
+      changed = false;
+      await desk.getByRole("button", { name: "刷新工作台", exact: true }).click();
+      await desk.getByRole("button", { name: "记工簿", disabled: false }).waitFor();
+      console.log("PASS " + width + "px 记工周报、可用时间、版本变化停下载");
       await desk.getByText("按页面、期限与工时筛选",{exact:true}).click();
       await desk.getByLabel("待办工时核查").selectOption("recorded");
       await desk.getByLabel("待办顺序").selectOption("spent");

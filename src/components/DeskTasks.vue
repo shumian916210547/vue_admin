@@ -5,6 +5,7 @@
       <div class="desk__buttons">
         <el-button :loading="busy" size="small" @click="sync()">刷新工作台</el-button>
         <el-button v-if="state?.checklistSupport" size="small" :disabled="busy" @click="lists = true">清单模板</el-button>
+        <el-button v-if="state?.journalSupport" size="small" :disabled="busy" @click="journal = true">记工簿</el-button>
         <el-button v-if="state?.capacity" size="small" :disabled="busy" @click="loadOpen = true">工时安排</el-button>
         <el-button v-if="state?.planning" size="small" :disabled="busy" @click="planning = true">个人排期</el-button>
         <el-button type="primary" :disabled="!state || busy" size="small" @click="edit()">添加待办</el-button>
@@ -108,6 +109,7 @@
       </div>
     </template>
     <DeskChecklists v-if="lists" :today="today" @close="lists = false" />
+    <DeskJournal v-if="journal" :today="today" @close="journal = false" />
     <DeskLoad v-if="loadOpen" :today="today" @close="loadOpen = false" />
     <DeskAgenda v-if="planning" :today="today" @close="planning = false" />
     <el-dialog v-model="editing" :title="draft.id ? '编辑待办' : '添加待办'" width="min(480px, 94vw)" append-to-body destroy-on-close>
@@ -168,6 +170,8 @@ function applied(count) {
 }
 const DeskChecklists = defineAsyncComponent(() => import("@/components/DeskChecklists.vue"));
 const lists = ref(false);
+const DeskJournal = defineAsyncComponent(() => import("@/components/DeskJournal.vue"));
+const journal = ref(false);
 const DeskLoad = defineAsyncComponent(() => import("@/components/DeskLoad.vue"));
 const loadOpen = ref(false);
 const DeskAgenda = defineAsyncComponent(() => import("@/components/DeskAgenda.vue"));
@@ -315,7 +319,7 @@ async function confirmAction(text) {
 /** @param {object} [item] 省略时只清理本人可见的已完成事项。 @returns {Promise<void>} 确认后删除，冲突保留当前列表。 */
 async function remove(item) {
   if (!item && (filter.value !== "done" || word.value || narrow.value)) return;
-  if (await confirmAction(item ? `确认删除“${item.title}”？` : "确认永久删除本人可见、含其他段在内的全部 " + counts.value.done + " 项已完成事项？")) {
+  if (await confirmAction(item ? `确认删除“${item.title}”及随附的工时记录？` : "确认永久删除本人可见、含其他段在内的全部 " + counts.value.done + " 项已完成事项及随附的工时记录？")) {
     await sync(item ? { action: "remove", id: item.id } : { action: "clearDone" });
   }
 }
