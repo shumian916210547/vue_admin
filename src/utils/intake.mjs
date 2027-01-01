@@ -1,10 +1,10 @@
 /**
- * 按 Excel 风格双引号解析逗号或制表符表，拒绝错列和超限，不推断公式或编码。
+ * 按 Excel 风格双引号解析逗号、分号或制表符表，拒绝错列和超限，不推断公式或编码。
  * @param {string} text 仅在当前浏览器读取的 UTF-8 文件内容。 @param {string} delimiter 分隔符。
  * @returns {{headers:string[],cells:string[][]}} 原始单元格，格式错误时整体拒绝，不执行脚本。
  */
 export function parseSheet(text, delimiter) {
-  if (!text || text.length > 65536 || new TextEncoder().encode(text).length > 65536 || text.includes("\0") || ![",", "\t"].includes(delimiter)) throw new Error("请使用 64 KiB 以内的 UTF-8 CSV 或粘贴表格");
+  if (!text || text.length > 65536 || new TextEncoder().encode(text).length > 65536 || text.includes("\0") || ![",", "\t", ";"].includes(delimiter)) throw new Error("请使用 64 KiB 以内的 UTF-8 CSV 或粘贴表格");
   const data = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
   const lines = [];
   let line = [], cell = "", quoted = false, closed = false;
@@ -30,7 +30,7 @@ export function parseSheet(text, delimiter) {
   const headers = lines.shift().map((item) => item.trim());
   if (headers.length > 32 || headers.some((title) => !title || title.length > 80) || new Set(headers).size !== headers.length) throw new Error("表头为空、过长或重复");
   const failed = lines.findIndex((row) => row.length !== headers.length);
-  if (failed !== -1) throw new Error("第 " + (failed + 1) + " 条数据与表头列数不一致");
+  if (failed !== -1) throw new Error("第 " + (failed + 1) + " 条数据与表头列数不一致。表头 " + headers.length + " 列，该行 " + lines[failed].length + " 列");
   return { headers, cells: lines };
 }
 

@@ -17,6 +17,11 @@
             <p>从表头开始粘贴表格，或选择 64 KiB 内的 UTF-8 CSV。最多 20 条、24 个映射字段。只新增，不覆盖原记录。仅预检和确认时发送所选列。</p>
             <div class="intake__tools">
               <el-button size="small" @click="template">下载空模板</el-button>
+              <label>CSV 分隔符
+                <select v-model="csvSeparator" aria-label="CSV 分隔符">
+                  <option value=",">逗号</option><option value=";">分号</option>
+                </select>
+              </label>
               <input type="file" aria-label="读取 CSV" accept=".csv" @change="file">
               <label v-if="info.scoped">所属组织
                 <select v-model="organization" aria-label="导入所属组织"><option value="">请选择</option>
@@ -27,7 +32,7 @@
             <el-input v-model="text" type="textarea" :rows="4" aria-label="源数据" placeholder="粘贴含表头的表格，列之间使用制表符" @input="invalidateSource" />
             <div class="intake__tools">
               <el-button size="small" @click="parse('\t')">解析粘贴表格</el-button>
-              <el-button size="small" @click="parse(',')">解析 CSV</el-button>
+              <el-button size="small" @click="parse(csvSeparator)">解析 CSV</el-button>
               <el-button size="small" text @click="empty">清空输入</el-button>
             </div>
             <template v-if="sheet">
@@ -40,6 +45,8 @@
                   </select>
                 </label>
               </div>
+              <p v-for="(note, i) in notes" :key="i" role="alert">{{ note }}</p>
+              <p v-if="!selection.lines.length" role="status">全部数据行已暂缓。请恢复至少一条再检查，或另存暂缓清单。</p>
               <IntakeRepair ref="repair" :key="sheetVersion" :cells="sheet.cells" :rows="rows" :headers="sheet.headers"
                 :mapping="mapping" :types="types" :labels="labels" :valid="!!valid" @change="revise" />
               <div class="intake__tools">
@@ -51,7 +58,7 @@
             </template>
             <template v-if="checked?.ticket">
               <p role="status">预检通过 {{ checked.rows.length }} 条。核对下列实际值，凭据 10 分钟有效。</p>
-              <div class="intake__scroll" tabindex="0">
+              <div class="intake__scroll" tabindex="0" role="region" aria-label="预检通过的实际值">
                 <table><thead><tr><th>原数据行</th><th v-for="key in selected" :key="key">{{ labels[key] }}</th></tr></thead>
                   <tbody><tr v-for="(row,i) in checked.rows" :key="i"><td>{{ selection.lines[i] }}</td><td v-for="key in selected" :key="key">{{ row[key] ?? "（空）" }}</td></tr></tbody>
                 </table>
@@ -155,6 +162,7 @@ import PolicyHistory from "@/components/PolicyHistory.vue";
 import { intakeRequest } from "@/service/base.service";
 import { ruleChoices as choices, linkedRules, related, allowedRules, conflicts } from "@/utils/policy.mjs";
 import { CsvSheet } from "@/utils/csv";
+import { mappingNotes } from "@/utils/inbound.mjs";
 import { align, parseSheet } from "@/utils/intake.mjs";
 
 const props = defineProps({ query: Object, busy: Boolean });
@@ -180,6 +188,8 @@ const tabs = computed(() => [...(info.value.writable ? [["input", "批量新增"
   ["scan", "质量检查"], ["rules", "企业规则"], ...(info.value.admin ? [["historyRules", "版本与移交"]] : [])]);
 const labels = computed(() => Object.fromEntries(info.value.columns.map((col) => [col.key, col.label])));
 const types = computed(() => mapping.value.map((key) => info.value.columns.find((col) => col.key === key)?.type));
+const csvSeparator = ref(",");
+const notes = computed(() => sheet.value && info.value ? mappingNotes(mapping.value, sheet.value.headers, info.value.columns) : []);
 const selected = computed(() => mapping.value.filter(Boolean));
 const valid = computed(() => selected.value.length && selected.value.length <= 24 && selected.value.length === new Set(selected.value).size);
 const issues = computed(() => (tab.value === "input" ? checked.value : tab.value === "scan" ? report.value : null)?.issues || []);
@@ -215,7 +225,7 @@ function open() {
   });
 }
 /** @returns {void} 销毁输入、预览、最近结果和敏感内容。 */
-function reset() { references.value = null; notice.value = ""; info.value = null; rules.value = []; receipts.value = []; report.value = null; empty(); organization.value = ""; }
+function reset() { csvSeparator.value = ","; references.value = null; notice.value = ""; info.value = null; rules.value = []; receipts.value = []; report.value = null; empty(); organization.value = ""; }
 /** @param {string} value 标签名。 @returns {void} 不自动发送源数据。 */
 function choose(value) { notice.value = ""; failure.value = ""; tab.value = value; if (value === "history") history(); }
 /** @returns {void} 清空文本和关联映射。 */
@@ -251,7 +261,7 @@ function file(event) {
       let input;
       try { input = new TextDecoder("utf-8", { fatal: true }).decode(await source.arrayBuffer()); }
       catch { throw new Error("无法读取，请检查 UTF-8 编码"); }
-      replaceSource(input, ",");
+      replaceSource(input, csvSeparator.value);
     } catch (error) {
       if (sheet.value) throw new Error(error.message + "。仍保留上一批草稿，请核对来源后重新检查。");
       throw error;
@@ -373,6 +383,9 @@ input { max-width: 100%; }
 article { padding: 10px 0; border-bottom: 1px solid var(--app-border-soft); }
 .intake__scroll { overflow: auto; max-height: 32vh; margin-bottom: 12px; }
 table { border-collapse: collapse; width: 100%; }
+.intake__scroll thead th { position: sticky; top: 0; background: var(--app-surface-muted); z-index: 1; }
+.intake__scroll tr > :first-child { position: sticky; left: 0; background: var(--app-surface); }
+.intake__scroll thead th:first-child { z-index: 2; }
 th, td { min-width: 85px; text-align: left; padding: 7px; border: 1px solid var(--app-border-soft); }
 .receipt { margin-block: 8px; padding: 10px; border: 1px solid var(--app-border); border-radius: var(--app-radius-sm); overflow-wrap: anywhere; }
 .receipt p { margin-block: 6px; }

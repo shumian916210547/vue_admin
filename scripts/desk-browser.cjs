@@ -67,6 +67,13 @@ async function main() {
           if(fail) return respond({},503);
           return respond({revision:revision+(changed?1:0),tasks,tracking:false,pages:["qa-rows"],pins:[],recent:[],taskBatch:true,journalSupport:true,progressSupport:true,slotSupport:true,planning:true,capacity:{week:[60,60,60,60,60,0,0],overrides:[]}});
         }
+        if (url.pathname === "/api/intake") {
+          assert.equal(req.postDataJSON().action, "options");
+          return respond({ writable: true, policy: { rules: [] }, mapping: { content: {} }, columns: [
+            { key: "name", label: "品名", type: "String", required: true },
+            { key: "stock", label: "库存", type: "Number" }, { key: "status", label: "状态", type: "String" },
+          ] });
+        }
         if (url.pathname === "/api/account/views/Record") return respond({ items: [], revision: 0, cardLayouts: true });
         if(url.pathname==="/api/data/query"){
           const q=req.postDataJSON();
@@ -220,6 +227,35 @@ async function main() {
       assert.match(await item.innerText(), /电容/);
       assert(await cards.evaluate(el => el.scrollWidth <= el.clientWidth + 2));
       console.log("PASS " + width + "px 真实业务页入口、图片空值、对象详情、隐藏列排除、卡片小计与缺量排序");
+      await page.getByRole("button", { name: "导入与质量" }).click();
+      const input = page.getByRole("dialog", { name: "导入与质量" });
+      await input.getByLabel("CSV 分隔符").selectOption(";");
+      await input.getByLabel("源数据").fill("品名;库存;状态\n7;10%;A\n8;(2.5);A\n9;0;B");
+      await input.getByRole("button", { name: "解析 CSV" }).click();
+      await input.getByLabel("映射品名").selectOption("status");
+      await input.getByText("重复映射到状态 · 品名、状态").waitFor();
+      await input.getByText("必填字段未映射 · 品名").waitFor();
+      await input.getByLabel("映射品名").selectOption("name");
+      await input.getByRole("button", { name: "修正草稿" }).click();
+      await input.getByText("本批列检查", { exact: true }).click();
+      await input.getByLabel("检查源列").selectOption({ label: "状态" });
+      await input.getByRole("button", { name: "重复组 1 第 2 条" }).click();
+      assert(await input.getByLabel("修正状态").evaluate(el => el === document.activeElement));
+      await input.getByText("批量整理草稿", { exact: true }).click();
+      const action = input.getByLabel("整理方式");
+      await action.selectOption("pad");
+      await input.getByLabel("编码宽度").fill("4");
+      await input.getByText("选择应用行（3/3）").click();
+      await input.getByRole("checkbox", { name: "跳过原数据行 3" }).check();
+      await input.getByRole("button", { name: "应用整理（2 格）" }).click();
+      assert.equal(await input.getByLabel("修正品名").inputValue(), "0008");
+      await action.selectOption("negative");
+      await input.getByRole("button", { name: "应用整理（1 格）" }).click();
+      assert.equal(await input.getByLabel("修正库存").inputValue(), "-2.5");
+      await input.getByRole("button", { name: "还原原格 库存" }).click();
+      assert.equal(await input.getByLabel("修正库存").inputValue(), "(2.5)");
+      assert(await input.locator(".intake").evaluate(el => el.scrollWidth <= el.clientWidth + 2));
+      console.log("PASS " + width + "px 分号导入、映射纠错、重复跳转、选择性补零、括号负数与单格还原");
       assert(!issues.length,issues.join("\n"));
       console.log("PASS "+width+"px 实际首页: 工时筛选、倒序、跨段CSV、取消、清单变化、刷新失败、不横向溢出");
       await ctx.close();
