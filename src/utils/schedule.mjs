@@ -46,7 +46,7 @@ export function taskCounts(tasks, today) {
   return result;
 }
 /** @param {string} line 日历逻辑行。 @returns {string} 按 UTF-8 字节折行，每行至多 75 字节，不拆字符。 */
-function fold(line) {
+export function fold(line) {
   const encoder = new TextEncoder();
   let bytes = 0, output = "";
   for (const character of line) {
@@ -85,4 +85,54 @@ export function reconcile(baseline, local, remote) {
     if (baseline[key] !== remote[key]) conflicts.push({ key, remote: remote[key] });
   }
   return { draft, conflicts };
+}
+
+/**
+ * @param {string} first 起始日。@param {number} count 期数。@param {number[]} days 用户选择的星期（0 周日）。
+ * @returns {string[]} 从首日开始按选定星期生成 2 至 12 期。第一期必须在所选星期内。
+ */
+export function weekdays(first, count, days) {
+  const matches = [];
+  if (!valid(first) || !Number.isInteger(count) || count < 2 || count > 12 || !days.includes(new Date(first).getUTCDay())) return [];
+  for (let i = 0; i < 84 && matches.length < count; i++) {
+    const day = shift(first, i);
+    if (!day) return [];
+    if (days.includes(new Date(day).getUTCDay())) matches.push(day);
+  }
+  return matches;
+}
+
+/**
+ * @param {string} first 核对月份内任一天。@param {number} count 期数。
+ * @returns {string[]} 每月最后一个周一至周五，不推断当地节假日。越界不返回半份。
+ */
+export function monthEnds(first, count) {
+  if (!valid(first) || !Number.isInteger(count) || count < 2 || count > 12) return [];
+  const result = [];
+  const base = new Date(first);
+  for (let i = 1; i <= count; i++) {
+    const date = new Date(Date.UTC(base.getUTCFullYear(), base.getUTCMonth() + i, 0));
+    const day = date.getUTCDay();
+    if (day === 0 || day === 6) date.setUTCDate(date.getUTCDate() - (day === 0 ? 2 : 1));
+    const value = date.toISOString().slice(0, 10);
+    if (!valid(value)) return [];
+    result.push(value);
+  }
+  return result;
+}
+
+/** @param {string} day 现有截止日。@param {number} count 前后有排班的天数。@param {object} calendar 本人可用分钟设置。
+ * @returns {string} 仅计可用分钟大于零的日期，指定例外优先，最多向前或向后查 366 天。
+ */
+export function shiftWorking(day, count, calendar) {
+  if (!calendar || !valid(day) || !Number.isInteger(count) || !count || Math.abs(count) > 90) return "";
+  const overrides = new Map(calendar.overrides.map(item => [item.day, item.minutes]));
+  let remaining = Math.abs(count);
+  for (let i = 1; i <= 366; i++) {
+    const current = shift(day, Math.sign(count) * i);
+    if (!current) return "";
+    const minutes = overrides.get(current) ?? calendar.week[(new Date(current).getUTCDay() + 6) % 7];
+    if (minutes && --remaining === 0) return current;
+  }
+  return "";
 }

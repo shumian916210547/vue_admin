@@ -7,6 +7,7 @@
         <el-button v-if="state?.checklistSupport" size="small" :disabled="busy" @click="lists = true">清单模板</el-button>
         <el-button v-if="state?.journalSupport" size="small" :disabled="busy" @click="journal = true">记工簿</el-button>
         <el-button v-if="state?.capacity" size="small" :disabled="busy" @click="loadOpen = true">工时安排</el-button>
+        <el-button v-if="state?.slotSupport" size="small" :disabled="busy" @click="slots = true">时段计划</el-button>
         <el-button v-if="state?.planning" size="small" :disabled="busy" @click="planning = true">个人排期</el-button>
         <el-button type="primary" :disabled="!state || busy" size="small" @click="edit()">添加待办</el-button>
       </div>
@@ -82,6 +83,7 @@
           :disabled="busy || (!item.done && pending(item))" @change="sync({ action: 'finish', id: item.id, enabled: $event })" />
         <div class="desk__note">
           <strong>{{ item.title }}</strong>
+          <small v-if="item.slot" class="desk__minutes">计划 {{ slotLabel(item.slot) }}</small>
           <small v-if="item.steps || item.follow" class="desk__minutes">{{ statusLine(item, today) }}{{ pending(item) ? " · 请先处理再完成" : "" }}</small>
           <small v-if="item.follow" class="desk__minutes">下一步 · {{ item.follow.next }}</small>
           <small v-if="item.done && item.completedAt" class="desk__minutes">完成于 {{ finishedOn(item.completedAt) }}</small>
@@ -124,6 +126,7 @@
       </div>
     </template>
     <DeskChecklists v-if="lists" :today="today" @close="lists = false" />
+    <DeskSlots v-if="slots" :today="today" @close="slots = false" />
     <DeskProgress v-if="progressId" :id="progressId" :today="today" @close="progressId = ''" />
     <DeskRecap v-if="recapOpen" :today="today" @close="recapOpen = false" />
     <DeskJournal v-if="journal" :today="today" @close="journal = false" />
@@ -173,6 +176,7 @@ import { computed, defineAsyncComponent, inject, onBeforeUnmount, ref, watch } f
 import { ElMessageBox, ElNotification } from "element-plus";
 import { Mixins } from "@/mixins";
 import { taskCounts, reconcile } from "@/utils/schedule.mjs";
+import { slotLabel } from "@/utils/slots.mjs";
 import { finishedOn, kinds, pending, statusLine } from "@/utils/progress.mjs";
 import { taskCriteria, taskReview } from "@/utils/task-filter.mjs";
 import { taskList } from "@/service/desk";
@@ -188,6 +192,8 @@ function applied(count) {
 }
 const DeskChecklists = defineAsyncComponent(() => import("@/components/DeskChecklists.vue"));
 const lists = ref(false);
+const DeskSlots = defineAsyncComponent(() => import("@/components/DeskSlots.vue"));
+const slots = ref(false);
 const DeskProgress = defineAsyncComponent(() => import("@/components/DeskProgress.vue"));
 const DeskRecap = defineAsyncComponent(() => import("@/components/DeskRecap.vue"));
 const progressId = ref(""), recapOpen = ref(false);
@@ -348,7 +354,7 @@ async function confirmAction(text) {
 /** @param {object} [item] 省略时只清理本人可见的已完成事项。 @returns {Promise<void>} 确认后删除，冲突保留当前列表。 */
 async function remove(item) {
   if (!item && (filter.value !== "done" || word.value || narrow.value)) return;
-  if (await confirmAction(item ? `确认删除“${item.title}”及随附的步骤、跟进和工时记录？` : "确认永久删除本人可见、含其他段在内的全部 " + counts.value.done + " 项已完成事项及随附的步骤、跟进和工时记录？")) {
+  if (await confirmAction(item ? `确认删除“${item.title}”及随附的步骤、跟进、时段和工时记录？` : "确认永久删除本人可见、含其他段在内的全部 " + counts.value.done + " 项已完成事项及随附的步骤、跟进、时段和工时记录？")) {
     await sync(item ? { action: "remove", id: item.id } : { action: "clearDone" });
   }
 }
