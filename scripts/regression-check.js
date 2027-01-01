@@ -112,6 +112,14 @@ async function main() {
   assert.equal(data_dict({ key: "value" }, { value: null }, { value: { type: "Array" } }), "");
   assert.equal(data_dict({ key: "value" }, {}, { value: { type: "Date" } }), "");
   assert.equal(data_dict({ key: "value" }, { value: false }, { value: { type: "Boolean" } }), "否");
+  for (const value of [{ __type: "Date" }, { __type: "Date", iso: [] }, {}, [], "2027-02-29", " "]) {
+    assert.equal(data_dict({ key: "date" }, { date: value }, { date: { type: "Date" } }), "");
+  }
+  assert.match(data_dict({ key: "date" }, { date: 0 }, { date: { type: "Date" } }), /^(1969|1970)-/);
+  for (const [value, label] of [[{}, ""], [{ name: "工作组" }, "工作组"], [{ objectId: "id" }, "id"], ["legacy", "legacy"]]) {
+    assert.equal(data_dict({ key: "p" }, { p: value }, { p: { type: "Pointer" } }), label);
+  }
+  console.log("PASS 无效 Parse 日期不生成当前时刻，保留纪元，缺失关联标签不输出对象");
   assert.match(data_dict({ key: "value" }, { value: { __type: "Date", iso: source.date.toISOString() } }, { value: { type: "Date" } }), /^2026-11-01 /);
   console.log("PASS 列表/预览/CSV 保留数值零和否，空日期不显示当前时间，空数组不报错");
 

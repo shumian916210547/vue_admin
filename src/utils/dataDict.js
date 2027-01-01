@@ -17,10 +17,13 @@ export const data_dict = (column, record, fields) => {
       ? value.map((item) => field.isPointer ? item?.name || item?.objectId || "" : item).join(",")
       : "";
     case "Date": {
-      const date = moment(value?.__type === "Date" ? value.iso : value);
+      const raw = value?.__type === "Date" ? value.iso : value;
+      // Moment 把 undefined、空数组及空对象视为当前时刻，禁止用它们生成台账日期。
+      if (!(raw instanceof Date) && !Number.isFinite(raw) && typeof raw !== "string") return "";
+      const date = typeof raw === "string" ? moment(raw, moment.ISO_8601, true) : moment(raw);
       return date.isValid() ? date.format("YYYY-MM-DD HH:mm:ss") : "";
     }
-    case "Pointer": return value?.name || value?.objectId || value;
+    case "Pointer": return value?.name || value?.objectId || (typeof value === "string" ? value : "");
     case "Boolean": return value ? "是" : "否";
     default: return value;
   }
