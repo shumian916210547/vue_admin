@@ -33,6 +33,7 @@ const tasks = Array.from({length: 9}, (_, i) => ({
 }));
 tasks.push({id:"unrecorded",title:"未记实耗样例",page:null,done:false,priority:"normal"},
   {id:"finished",title:"已经完成样例",done:true,priority:"normal",spent:99});
+tasks[2].slot = { day: "2027-01-01", from: 540, to: 585 };
 tasks[0].steps = [{ title: "步骤样例", done: false }];
 tasks[0].follow = { kind: "waiting", reason: "待核对", next: "取得回执", day: "2020-01-01", deferrals: 3 };
 tasks[1].journal = { "2027-01-01": 1 };
@@ -64,7 +65,7 @@ async function main() {
           assert.equal(req.method(),"GET");
           refresh++;
           if(fail) return respond({},503);
-          return respond({revision:revision+(changed?1:0),tasks,tracking:false,pages:["qa-rows"],pins:[],recent:[],taskBatch:true,journalSupport:true,progressSupport:true,capacity:{week:[60,60,60,60,60,0,0],overrides:[]}});
+          return respond({revision:revision+(changed?1:0),tasks,tracking:false,pages:["qa-rows"],pins:[],recent:[],taskBatch:true,journalSupport:true,progressSupport:true,slotSupport:true,planning:true,capacity:{week:[60,60,60,60,60,0,0],overrides:[]}});
         }
         if(url.pathname==="/api/data/query"){
           const q=req.postDataJSON();
@@ -76,6 +77,30 @@ async function main() {
       await page.goto(base+"/home");
       const desk=page.locator(".desk");
       await desk.getByRole("button",{name:"未完成 10",exact:true}).waitFor();
+      await desk.getByRole("button", { name: "时段计划" }).click();
+      const slots = page.getByRole("dialog", { name: "时段计划" });
+      await slots.getByLabel("计划日", { exact: true }).fill("2027-01-01");
+      await slots.getByLabel("时段事项").selectOption("fixture-id-0");
+      await slots.getByText(/时段重叠/).waitFor();
+      await slots.getByLabel("开始时刻").fill("09:45");
+      await slots.getByText("保存前核对").waitFor();
+      assert(await slots.locator(".slots").evaluate(el => el.scrollWidth <= el.clientWidth + 2));
+      await page.keyboard.press("Escape");
+      await slots.waitFor({ state: "hidden" });
+      await desk.getByRole("button", { name: "个人排期", exact: true }).click();
+      const planner = page.getByRole("dialog", { name: "个人排期" });
+      await planner.getByText("按周期创建", { exact: true }).click();
+      await planner.getByLabel("首次日期").fill("2027-01-01");
+      await planner.getByLabel("重复方式").selectOption("custom");
+      for (const name of ["周一", "周五"]) await planner.getByRole("checkbox", { name, exact: true }).check();
+      await planner.getByText(/2027-01-01、2027-01-04、2027-01-08/).waitFor();
+      await planner.getByLabel("重复方式").selectOption("end");
+      await planner.getByText(/2027-01-29、2027-02-26、2027-03-31/).waitFor();
+      await planner.getByLabel("起始日", { exact: true }).fill("");
+      await planner.getByText("当前没有匹配的未完成事项。").waitFor();
+      await page.keyboard.press("Escape");
+      await planner.waitFor({ state: "hidden" });
+      console.log("PASS " + width + "px 空档、相邻时段、指定星期、月末与无效周窗口");
       await desk.getByRole("button", { name: "应跟进 1", exact: true }).click();
       assert.equal(await desk.locator(".desk__row").count(), 1);
       await desk.getByRole("button", { name: "执行与跟进 =样例0" }).click();
