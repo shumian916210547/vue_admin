@@ -40,11 +40,11 @@
           </template>
           <label>工时核查<select v-model="criteria.time" aria-label="待办工时核查">
             <option value="">不限工时</option><option value="missing">未估时</option>
-            <option value="empty">未记实耗</option><option value="over">实耗超出预计</option>
+            <option value="empty">未记实耗</option><option value="recorded">已记实耗（含零）</option><option value="over">实耗超出预计</option>
           </select></label>
           <label>排序<select v-model="criteria.rank" aria-label="待办顺序">
             <option value="">截止日优先</option><option value="priority">重要优先</option>
-            <option value="short">预计用时短优先</option><option value="over">超时多优先</option>
+            <option value="short">预计用时短优先</option><option value="spent">实耗用时长优先</option><option value="over">超时多优先</option>
           </select></label>
         </div>
         <p v-if="summary" role="status" class="desk__totals">全部匹配共 {{ filtered.length }} 项，含其他段。已估 {{ summary.estimated }} 项共 {{ summary.estimate }} 分钟，
@@ -59,6 +59,11 @@
       <p v-if="(word || narrow) && !filtered.length && !review.error" class="desk__empty">当前分类没有匹配项，请调整关键词或条件。</p>
       <p v-else-if="review.error" class="desk__empty">补齐条件后可继续核对。</p>
       <p v-else-if="!filtered.length" class="desk__empty">{{ filter === "open" ? "没有未完成事项。可添加待办，关联下次要处理的页面。" : "此分类暂无事项。" }}</p>
+      <div v-if="filtered.length" class="desk__buttons">
+        <el-button size="small" :disabled="busy" @click="downloadTasks">下载匹配的待办 CSV（{{ filtered.length }} 项）</el-button>
+        <span class="desk__export-help">包括所有匹配段，含个人标题及工时，文件请妥善保管。</span>
+      </div>
+      <p v-if="exportNotice" role="status" class="desk__export-help">{{ exportNotice }}</p>
       <el-button v-if="state.taskBatch && filtered.length" :disabled="busy" size="small" @click="batch = true">批量整理</el-button>
       <DeskBatch v-if="batch" :items="filtered" :completed="filter === 'done'" @close="batch = false" @applied="applied" />
       <article v-for="item in visible" :key="item.id" class="desk__row">
@@ -145,12 +150,14 @@
 </template>
 
 <script setup>
-import { computed, defineAsyncComponent, inject, ref, watch } from "vue";
+import { computed, defineAsyncComponent, inject, onBeforeUnmount, ref, watch } from "vue";
 import { ElMessageBox, ElNotification } from "element-plus";
 import { Mixins } from "@/mixins";
 import { taskCounts, reconcile } from "@/utils/schedule.mjs";
 import { taskCriteria, taskReview } from "@/utils/task-filter.mjs";
 import { taskList } from "@/service/desk";
+import { CsvSheet } from "@/utils/csv";
+import { taskExportColumns, taskExportRows } from "@/utils/task-export.mjs";
 
 const DeskBatch = defineAsyncComponent(() => import("@/components/DeskBatch.vue"));
 const batch = ref(false);
@@ -231,6 +238,37 @@ const review = computed(() => {
 });
 const filtered = computed(() => review.value.rows);
 const summary = computed(() => review.value.summary);
+const exportNotice = ref("");
+let mounted = true;
+onBeforeUnmount(() => { mounted = false; });
+
+/** @returns {Promise<void>} 确认匹配范围并刷新工作台；清单变化时不下载。仅创建本机 CSV，不写服务端。 */
+async function downloadTasks() {
+  if (!state.value || busy.value || !filtered.value.length) return;
+  exportNotice.value = "";
+  const before = JSON.stringify({
+    revision: state.value.revision, criteria: criteria.value, filter: filter.value, word: word.value,
+    rows: taskExportRows(filtered.value, byId.value),
+  });
+  if (!await confirmAction("下载当前匹配的全部 " + filtered.value.length + " 项个人待办？文件包含标题、日期与工时。")) return;
+  if (!mounted || !await sync() || !mounted) return;
+  const rows = taskExportRows(filtered.value, byId.value);
+  const after = JSON.stringify({
+    revision: state.value?.revision, criteria: criteria.value, filter: filter.value, word: word.value,
+    rows,
+  });
+  if (before !== after) {
+    exportNotice.value = "待办或筛选已变化，请核对后重新下载。";
+    return;
+  }
+  try {
+    new CsvSheet(taskExportColumns, rows).download("个人待办-" + today.value + ".csv");
+    exportNotice.value = "已发起 " + rows.length + " 项待办的下载。";
+  } catch {
+    exportNotice.value = "无法生成待办 CSV，请重试。";
+  }
+}
+
 /** @returns {void} 保留当前分类，取消本地检索、排序及分页。 */
 function resetSearch() {
   word.value = "";
@@ -241,6 +279,7 @@ watch(criteria, () => { part.value = 0; }, { deep: true });
 watch(denied, (blocked) => { if (blocked) resetSearch(); });
 const visible = computed(() => expanded.value ? filtered.value.slice(part.value * 8, part.value * 8 + 8) : filtered.value.slice(0, 4));
 watch(word, () => { part.value = 0; });
+watch([word, filter, criteria], () => { exportNotice.value = ""; }, { deep: true });
 watch(filtered, (list) => { part.value = Math.min(part.value, Math.max(0, Math.ceil(list.length / 8) - 1)); });
 /** @returns {void} 每次分段重回第一组，避免一次挂载全部 60 个编辑与删除入口。 */
 function expand() { expanded.value = !expanded.value; part.value = 0; }
@@ -315,6 +354,7 @@ async function clearRecent() {
   }
 }
 .desk__minutes { display: block; }
+.desk__export-help { font-size: 13px; color: var(--app-muted); overflow-wrap: anywhere; }
 .desk__totals { font-variant-numeric: tabular-nums; line-height: 1.7; color: var(--app-muted); }
 .desk__heading, .desk__buttons, .desk__row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .desk__heading { justify-content: space-between; margin-bottom: 12px; }

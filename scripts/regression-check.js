@@ -674,6 +674,33 @@ console.log("PASS 不接受数组型字段类型和超出 UTF-8 字节限制的 
   assert.deepEqual(review({ rank: "over" }).rows, [tasks[1], tasks[0], tasks[2], tasks[3]]);
   assert.deepEqual(review({}).summary, { estimate: 15, spent: 21, estimated: 2, recorded: 3, comparable: 2, delta: 0 });
   assert.deepEqual(review({ time: "empty" }).rows, [tasks[2]]);
+  assert.deepEqual(review({ time: "recorded", rank: "spent" }).rows, [tasks[1], tasks[3], tasks[0]]);
+  assert.deepEqual(review({ rank: "spent" }).rows, [tasks[1], tasks[3], tasks[0], tasks[2]]);
+  assert(review({ period: "range", start: "0000-01-01", end: "2028-03-06" }).error);
   assert.deepEqual(review({ linked: "id:b", time: "missing" }).rows, [tasks[2]]);
   console.log("PASS 待办筛选闰日七天、起止边界、无日期、空工时、零实耗、按可比项求差与稳定次序");
+}
+
+{
+  const { taskExportColumns, taskExportRows } = loadSource("utils/task-export.mjs", {});
+  const { CsvSheet } = loadSource("utils/csv.js", {});
+  const tasks = [
+    { id: "private-task", title: '=SUM(1,2)', page: "private-page", done: false, priority: "high", due: "2027-01-04", estimate: 10, spent: 0 },
+    { id: "another-private", title: '带"引号"', page: "missing-page", done: true },
+    { title: "没有关联", page: null, estimate: 0 },
+  ];
+  const pages = new Map([["private-page", {group: "运营", name: "台账", path: "/private/path"}]]);
+  const result = taskExportRows(tasks, pages);
+  assert.deepEqual(result, [
+    ["=SUM(1,2)", "未完成", "重要", "2027-01-04", "运营", "台账", 10, 0],
+    ['带"引号"', "已完成", "普通", "", "", "不可用", "", ""],
+    ["没有关联", "未完成", "普通", "", "", "", 0, ""],
+  ]);
+  const csv = new CsvSheet(taskExportColumns, result).content;
+  assert(csv.includes("\"'=SUM(1,2)\""));
+  assert(csv.includes('"带""引号"""'));
+  assert(!csv.includes("private") && !csv.includes("missing-page"));
+  assert.equal(csv.split("\r\n").length, 4);
+  assert.equal(tasks[0].page, "private-page");
+  console.log("PASS 个人待办 CSV 有序匹配、空值与零、固定列、关联页面缺失与公式防护");
 }

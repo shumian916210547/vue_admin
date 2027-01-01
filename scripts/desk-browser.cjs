@@ -1,0 +1,119 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs/promises");
+const http = require("node:http");
+const path = require("node:path");
+const { chromium } = require("playwright");
+const dist = path.resolve(__dirname, "../dist");
+const mime = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".webp": "image/webp", ".ico": "image/x-icon" };
+
+/** @returns {Promise<http.Server>} 仅在回环地址提供生产构建产物，未命中 Vue 路由使用入口 HTML。 */
+async function startServer() {
+  const server = http.createServer(async (req, res) => {
+    try {
+      const name = path.resolve(dist, "." + decodeURIComponent(new URL(req.url, "http://localhost").pathname));
+      if (name !== dist && !name.startsWith(dist + path.sep)) { res.writeHead(404).end(); return; }
+      const file = (await fs.stat(name).catch(() => null))?.isFile() ? name : path.join(dist, "index.html");
+      const data = await fs.readFile(file);
+      res.writeHead(200, { "Content-Type": mime[path.extname(file)] || "application/octet-stream" });
+      res.end(data);
+    } catch { res.writeHead(500).end(); }
+  });
+  await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
+  return server;
+}
+const auth = {
+  user: { objectId: "qa-member", name: "测试成员", username: "fixture", role: { className: "Role", objectId: "qa-role" }, systemOptions: {} },
+  company: { objectId: "qa-company", name: "界面回归演示" },
+  role: { objectId: "qa-role", module: [{ objectId: "qa-module" }, { objectId: "qa-rows" }] },
+  isAdmin: false, csrfToken: "isolated-fixture",
+};
+const tasks = Array.from({length: 9}, (_, i) => ({
+  id: "fixture-id-" + i, title: i === 0 ? "=样例0" : "样例" + i, page: "qa-rows", due: "2027-01-05",
+  done: false, priority: "normal", estimate: 10, spent: i,
+}));
+tasks.push({id:"unrecorded",title:"未记实耗样例",page:null,done:false,priority:"normal"},
+  {id:"finished",title:"已经完成样例",done:true,priority:"normal",spent:99});
+/** @returns {Promise<void>} 两种宽度下验证生产 SPA 的导出，API 使用新建的合成夹具，无真实请求。 */
+async function main() {
+  const server = await startServer();
+  const base = "http://127.0.0.1:" + server.address().port;
+  let browser;
+  try {
+    browser = await chromium.launch({ headless: true, ...(process.env.ADMIN_UI_BROWSER_EXECUTABLE ? { executablePath: process.env.ADMIN_UI_BROWSER_EXECUTABLE } : {}) });
+    const revision = 10;
+    let refresh = 0, fail = false, changed = false;
+    for (const width of [1440,390]) {
+      const ctx = await browser.newContext({viewport:{width,height:900}, serviceWorkers:"block", acceptDownloads:true});
+      const page = await ctx.newPage();
+      const issues = [];
+      page.on("pageerror", e => issues.push(e.message));
+      let downloads=0;
+      page.on("download",()=>downloads++);
+      await page.route("**/*", async route => {
+        const req=route.request(), url=new URL(req.url());
+        if (url.origin!==base) return route.abort();
+        if(!url.pathname.startsWith("/api/")) return route.continue();
+        /** @param {unknown} data 模拟结果。 @param {number} [status=200] 响应状态。 @returns {Promise<void>} 返回内存数据。 */
+        const respond=(data,status=200)=>route.fulfill({status,contentType:"application/json",body:JSON.stringify(status===200?{data}:{error:{message:"模拟失败"}})});
+        if(url.pathname.startsWith("/api/auth/")) return respond(auth);
+        if(url.pathname==="/api/account/desk") {
+          assert.equal(req.method(),"GET");
+          refresh++;
+          if(fail) return respond({},503);
+          return respond({revision:revision+(changed?1:0),tasks,tracking:false,pages:["qa-rows"],pins:[],recent:[],taskBatch:true});
+        }
+        if(url.pathname==="/api/data/query"){
+          const q=req.postDataJSON();
+          if(q.className==="Module") return respond({data:[{objectId:"qa-module",name:"运营",path:"regression",menu:true,routes:[{objectId:"qa-rows",name:"工作台",path:"rows",menu:true,targetClass:"Record",pageComponent:"/Wrapper"}]}],count:1});
+          return respond({data:[],count:0});
+        }
+        return respond({});
+      });
+      await page.goto(base+"/home");
+      const desk=page.locator(".desk");
+      await desk.getByRole("button",{name:"未完成 10",exact:true}).waitFor();
+      await desk.getByText("按页面、期限与工时筛选",{exact:true}).click();
+      await desk.getByLabel("待办工时核查").selectOption("recorded");
+      await desk.getByLabel("待办顺序").selectOption("spent");
+      await desk.getByRole("button",{name:"下载匹配的待办 CSV（9 项）"}).waitFor();
+      const first = await desk.locator(".desk__row strong").first().innerText();
+      assert.equal(first,"样例8");
+      assert.equal(await desk.locator(".desk__row").count(),4);
+      await desk.getByRole("button",{name:"下载匹配的待办 CSV（9 项）"}).click();
+      await page.locator(".el-message-box").getByRole("button",{name:"取消",exact:true}).click();
+      assert.equal(downloads,0);
+      await desk.getByRole("button",{name:"下载匹配的待办 CSV（9 项）"}).click();
+      const beforeRefresh = refresh;
+      const downloaded=page.waitForEvent("download");
+      await page.locator(".el-message-box").getByRole("button",{name:"确认",exact:true}).click();
+      const download=await downloaded;
+      assert.equal(refresh, beforeRefresh + 1);
+      const csv=await fs.readFile(await download.path(),"utf8");
+      assert.equal(csv.split("\r\n").length,10);
+      assert(csv.indexOf("样例8")<csv.indexOf("样例1"));
+      assert(csv.includes("'=样例0") && csv.includes('"0"'));
+      assert(!csv.includes("fixture-id-")&&!csv.includes("qa-rows")&&!csv.includes("已经完成样例")&&!csv.includes("未记实耗样例"));
+      const dims=await page.evaluate(()=>({width:innerWidth,doc:document.documentElement.scrollWidth}));
+      assert(dims.doc<=dims.width+1,JSON.stringify(dims));
+      changed=true;
+      await desk.getByRole("button",{name:"下载匹配的待办 CSV（9 项）"}).click();
+      await page.locator(".el-message-box").getByRole("button",{name:"确认",exact:true}).click();
+      await desk.getByText("待办或筛选已变化，请核对后重新下载。").waitFor();
+      assert.equal(downloads,1);
+      changed=false;
+      fail=true;
+      await desk.getByRole("button",{name:"下载匹配的待办 CSV（9 项）"}).click();
+      await page.locator(".el-message-box").getByRole("button",{name:"确认",exact:true}).click();
+      await desk.getByText("个人数据暂不可用，可继续搜索菜单").waitFor();
+      assert.equal(downloads,1);
+      fail=false;
+      assert(!issues.length,issues.join("\n"));
+      console.log("PASS "+width+"px 实际首页: 工时筛选、倒序、跨段CSV、取消、清单变化、刷新失败、不横向溢出");
+      await ctx.close();
+    }
+  } finally {
+    await browser?.close();
+    await new Promise((resolve) => server.close(resolve));
+  }
+}
+main().catch((error) => { console.error(error); process.exitCode = 1; });

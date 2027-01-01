@@ -7,7 +7,7 @@ export function taskCriteria() {
 
 /** @param {string} day 本地日历字符串。@returns {boolean} 只接受完整的四位年份公历日。 */
 function validDay(day) {
-  return /^\d{4}-\d{2}-\d{2}$/.test(day) && Number.isFinite(Date.parse(day)) && new Date(day).toISOString().slice(0, 10) === day;
+  return typeof day === "string" && /^[1-9]\d{3}-\d{2}-\d{2}$/.test(day) && Number.isFinite(Date.parse(day)) && new Date(day).toISOString().slice(0, 10) === day;
 }
 
 /**
@@ -32,6 +32,7 @@ export function taskReview(rows, criteria, today) {
     const estimate = Number.isInteger(task.estimate), recorded = Number.isInteger(task.spent);
     if (time === "missing" && estimate) return false;
     if (time === "empty" && recorded) return false;
+    if (time === "recorded" && !recorded) return false;
     if (time === "over" && !(estimate && recorded && task.spent > task.estimate)) return false;
     if (estimate) { summary.estimate += task.estimate; summary.estimated++; }
     if (recorded) { summary.spent += task.spent; summary.recorded++; }
@@ -43,6 +44,7 @@ export function taskReview(rows, criteria, today) {
   });
   if (rank === "priority") chosen.sort((a, b) => Number(b.priority === "high") - Number(a.priority === "high"));
   if (rank === "short") chosen.sort((a, b) => (a.estimate ?? Infinity) - (b.estimate ?? Infinity));
+  if (rank === "spent") chosen.sort((a, b) => (b.spent ?? -1) - (a.spent ?? -1));
   if (rank === "over") {
     /** @param {object} item 单条待办。@returns {number} 仅可比工时参与超时排序。 */
     const gap = item => Number.isInteger(item.estimate) && Number.isInteger(item.spent) ? item.spent - item.estimate : -Infinity;
