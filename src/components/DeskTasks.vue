@@ -21,6 +21,7 @@
       </div>
       <div v-if="state.progressSupport && tasks.length" class="desk__buttons">
         <el-button v-if="followCount" size="small" :disabled="busy" @click="showDue">应跟进 {{ followCount }}</el-button>
+        <el-button v-if="counts.open" size="small" :disabled="busy" @click="briefOpen = true">交接核对</el-button>
         <el-button v-if="counts.done" size="small" :disabled="busy" @click="recapOpen = true">完工回顾</el-button>
       </div>
       <div class="desk__buttons" v-if="tasks.length || word">
@@ -136,6 +137,7 @@
     <DeskChecklists v-if="lists" :today="today" @close="lists = false" />
     <DeskSlots v-if="slots" :today="today" @close="slots = false" />
     <DeskProgress v-if="progressId" :id="progressId" :today="today" @close="progressId = ''" />
+    <DeskBrief v-if="briefOpen" :today="today" @edit="reviewDeadline" @close="briefOpen = false" />
     <DeskRecap v-if="recapOpen" :today="today" @close="recapOpen = false" />
     <DeskJournal v-if="journal" :today="today" @close="journal = false" />
     <DeskLoad v-if="loadOpen" :today="today" @close="loadOpen = false" />
@@ -207,6 +209,15 @@ const lists = ref(false);
 const DeskSlots = defineAsyncComponent(() => import("@/components/DeskSlots.vue"));
 const slots = ref(false);
 const DeskProgress = defineAsyncComponent(() => import("@/components/DeskProgress.vue"));
+const DeskBrief = defineAsyncComponent(() => import("@/components/DeskBrief.vue"));
+const briefOpen = ref(false);
+/** @param {object} item 需要重新核对截止日的当前事项。 @returns {Promise<void>} 先关闭只读清单，再打开已有编辑器。 */
+async function reviewDeadline(item) {
+  briefOpen.value = false;
+  await nextTick();
+  const latest = state.value?.tasks.find(current => current.id === item.id && !current.done);
+  if (mounted && latest) edit(latest);
+}
 const DeskRecap = defineAsyncComponent(() => import("@/components/DeskRecap.vue"));
 const progressId = ref(""), recapOpen = ref(false);
 const DeskJournal = defineAsyncComponent(() => import("@/components/DeskJournal.vue"));
