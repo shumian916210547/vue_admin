@@ -59,7 +59,8 @@
           <div class="agenda__bar">
             <el-button size="small" @click="picked = []">取消选择</el-button>
             <el-button size="small" :disabled="!dated" @click="download">下载日历文件</el-button>
-            <el-button size="small" @click="settle">完成所选</el-button>
+            <el-button size="small" :disabled="selection.some(pending)" @click="settle">完成所选</el-button>
+            <span v-if="selection.some(pending)" role="alert">所选中还有步骤或跟进待处理，请先回首页处理。</span>
           </div>
           <p>日历文件包含标题和日期，只能下载已排期项。重复导入可能重复创建，请妥善保管。</p>
           <div class="agenda__form">
@@ -79,6 +80,7 @@
 import { ref, computed, inject, watch, nextTick } from "vue";
 import { ElMessageBox } from "element-plus";
 import { calendar, shift, sequence } from "@/utils/schedule.mjs";
+import { pending } from "@/utils/progress.mjs";
 import { taskList } from "@/service/desk";
 
 const props = defineProps({ today: { type: String, required: true } });

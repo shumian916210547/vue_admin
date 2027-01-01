@@ -33,6 +33,8 @@ const tasks = Array.from({length: 9}, (_, i) => ({
 }));
 tasks.push({id:"unrecorded",title:"未记实耗样例",page:null,done:false,priority:"normal"},
   {id:"finished",title:"已经完成样例",done:true,priority:"normal",spent:99});
+tasks[0].steps = [{ title: "步骤样例", done: false }];
+tasks[0].follow = { kind: "waiting", reason: "待核对", next: "取得回执", day: "2020-01-01", deferrals: 3 };
 tasks[1].journal = { "2027-01-01": 1 };
 tasks[1].unallocated = null;
 /** @returns {Promise<void>} 两种宽度下验证生产 SPA 的导出，API 使用新建的合成夹具，无真实请求。 */
@@ -62,7 +64,7 @@ async function main() {
           assert.equal(req.method(),"GET");
           refresh++;
           if(fail) return respond({},503);
-          return respond({revision:revision+(changed?1:0),tasks,tracking:false,pages:["qa-rows"],pins:[],recent:[],taskBatch:true,journalSupport:true,capacity:{week:[60,60,60,60,60,0,0],overrides:[]}});
+          return respond({revision:revision+(changed?1:0),tasks,tracking:false,pages:["qa-rows"],pins:[],recent:[],taskBatch:true,journalSupport:true,progressSupport:true,capacity:{week:[60,60,60,60,60,0,0],overrides:[]}});
         }
         if(url.pathname==="/api/data/query"){
           const q=req.postDataJSON();
@@ -74,6 +76,25 @@ async function main() {
       await page.goto(base+"/home");
       const desk=page.locator(".desk");
       await desk.getByRole("button",{name:"未完成 10",exact:true}).waitFor();
+      await desk.getByRole("button", { name: "应跟进 1", exact: true }).click();
+      assert.equal(await desk.locator(".desk__row").count(), 1);
+      await desk.getByRole("button", { name: "执行与跟进 =样例0" }).click();
+      const progress = page.getByRole("dialog", { name: "执行与跟进" });
+      await progress.getByText(/已延期 3 次/).waitFor();
+      assert(await progress.getByRole("button", { name: "完成此事项" }).isDisabled());
+      assert(await progress.locator(".progress").evaluate(el => el.scrollWidth <= el.clientWidth + 2));
+      await progress.getByRole("button", { name: "执行步骤" }).click();
+      await progress.getByRole("checkbox", { name: "完成步骤 1 步骤样例" }).check();
+      await page.keyboard.press("Escape");
+      await page.locator(".el-message-box").getByRole("button", { name: "取消", exact: true }).click();
+      assert(await progress.getByRole("checkbox").isChecked());
+      await page.locator(".el-message-box").waitFor({ state: "hidden" });
+      await progress.getByRole("checkbox").focus();
+      await page.keyboard.press("Escape");
+      await page.locator(".el-message-box").getByRole("button", { name: "确认", exact: true }).click();
+      await progress.waitFor({ state: "hidden" });
+      await desk.getByRole("button", { name: "清除待办筛选" }).click();
+      console.log("PASS " + width + "px 跟进队列、阻止提前结单、执行草稿关闭确认");
       await desk.getByRole("button", { name: "记工簿" }).click();
       const journal = page.getByRole("dialog", { name: "记工簿" });
       await journal.getByRole("button", { name: "工时周报" }).click();
