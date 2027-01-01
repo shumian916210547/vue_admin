@@ -51,6 +51,8 @@ async function main() {
       const ctx = await browser.newContext({viewport:{width,height:900}, serviceWorkers:"block", acceptDownloads:true});
       const page = await ctx.newPage();
       const issues = [];
+      let unlock;
+      const hold = new Promise(resolve => { unlock = resolve; });
       page.on("pageerror", e => issues.push(e.message));
       let downloads=0;
       page.on("download",()=>downloads++);
@@ -62,6 +64,17 @@ async function main() {
         const respond=(data,status=200)=>route.fulfill({status,contentType:"application/json",body:JSON.stringify(status===200?{data}:{error:{message:"模拟失败"}})});
         if(url.pathname.startsWith("/api/auth/")) return respond(auth);
         if(url.pathname==="/api/account/desk") {
+          if (req.method() === "POST") {
+            const command = req.postDataJSON();
+            if (command.action === "remove") {
+              assert.equal(command.id, "fixture-id-8");
+              return respond({ revision: revision + 1, tasks: tasks.filter(item => item.id !== command.id),
+                tracking: false, pages: ["qa-rows"], pins: [], recent: [] });
+            }
+            assert.equal(command.action, "add");
+            await hold;
+            return respond({}, 422);
+          }
           assert.equal(req.method(),"GET");
           refresh++;
           if(fail) return respond({},503);
@@ -161,10 +174,47 @@ async function main() {
       await desk.getByRole("button", { name: "刷新工作台", exact: true }).click();
       await desk.getByRole("button", { name: "记工簿", disabled: false }).waitFor();
       console.log("PASS " + width + "px 记工周报、可用时间、版本变化停下载");
+      await desk.getByRole("button", { name: "添加待办" }).click();
+      const edit = page.getByRole("dialog", { name: "添加待办" });
+      const title = edit.getByPlaceholder("例如复核新成员的岗位");
+      await title.fill("   ");
+      await edit.getByText(/不能只填空格/).waitFor();
+      await title.fill("未记实耗样例");
+      await edit.getByText(/已有同标题/).waitFor();
+      const request = page.waitForRequest(req => req.url().endsWith("/api/account/desk") && req.method() === "POST");
+      await edit.getByRole("button", { name: "保存待办" }).click();
+      await request;
+      assert(await edit.getByRole("button", { name: "取消" }).isDisabled());
+      assert(await title.isDisabled());
+      await page.keyboard.press("Escape");
+      assert(await edit.isVisible());
+      unlock();
+      await edit.getByRole("button", { name: "取消", disabled: false }).waitFor();
+      await page.keyboard.press("Escape");
+      const prompt = page.locator(".el-message-box");
+      await prompt.getByRole("button", { name: "取消" }).click();
+      assert.equal(await title.inputValue(), "未记实耗样例");
+      await edit.getByRole("button", { name: "取消" }).click();
+      await prompt.getByRole("button", { name: "确认", exact: true }).click();
+      await edit.waitFor({ state: "hidden" });
+      await desk.getByRole("button", { name: "刷新工作台", exact: true }).click();
+      await desk.getByRole("button", { name: "记工簿", disabled: false }).waitFor();
+      console.log("PASS " + width + "px 待办标题和重名提示、提交中锁定、失败后保留草稿与退出确认");
       await desk.getByText("按页面、期限与工时筛选",{exact:true}).click();
       await desk.getByLabel("待办工时核查").selectOption("recorded");
       await desk.getByLabel("待办顺序").selectOption("spent");
       await desk.getByRole("button",{name:"下载匹配的待办 CSV（9 项）"}).waitFor();
+      await desk.getByRole("button", { name: "移除条件 实耗用时长优先" }).click();
+      assert.equal(await desk.getByLabel("待办工时核查").inputValue(), "recorded");
+      await desk.getByLabel("待办顺序").selectOption("spent");
+      await desk.getByRole("button", { name: "分段浏览" }).click();
+      await desk.getByLabel("跳到待办段").selectOption("1");
+      await desk.getByText("正在显示第 9–9 项，共 9 项").waitFor();
+      const last = desk.locator(".desk__row");
+      assert(await last.evaluate(el => el === document.activeElement));
+      assert.equal(await last.getByRole("button", { name: "编辑", exact: true }).getAttribute("aria-describedby"), await last.locator("strong").getAttribute("id"));
+      await desk.getByRole("button", { name: "折叠", exact: true }).click();
+      console.log("PASS " + width + "px 按项移除筛选、跨段定位、焦点和编辑关联说明");
       const first = await desk.locator(".desk__row strong").first().innerText();
       assert.equal(first,"样例8");
       assert.equal(await desk.locator(".desk__row").count(),4);
@@ -196,6 +246,15 @@ async function main() {
       await desk.getByText("个人数据暂不可用，可继续搜索菜单").waitFor();
       assert.equal(downloads,1);
       fail=false;
+      await desk.getByRole("button", { name: "刷新工作台", exact: true }).click();
+      const current = desk.locator(".desk__row").first();
+      await current.getByText("样例8", { exact: true }).waitFor();
+      await current.getByRole("button", { name: "删除", exact: true }).click();
+      await prompt.getByRole("button", { name: "确认", exact: true }).click();
+      await current.getByText("样例7", { exact: true }).waitFor();
+      await prompt.waitFor({ state: "hidden" });
+      assert(await current.evaluate(el => el === document.activeElement));
+      console.log("PASS " + width + "px 单项删除确认后焦点保留在原位后继事项");
       await page.goto(base + "/regression/rows");
       await page.getByRole("button", { name: /^个人视图（/ }).click();
       const appearance = page.getByRole("dialog", { name: "个人视图" });
