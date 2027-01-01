@@ -1,5 +1,5 @@
 <template>
-  <template v-if="column && record && Object.keys(fields).length">
+  <template v-if="column && record && (fields[column.key] || Object.keys(fields).length)">
     <template
       v-if="column.key == 'icon' && fields[column.key]?.type == 'String'"
     >
@@ -16,13 +16,18 @@
     >
       <div class="common-fields__inline">
         <el-image
+          v-if="record[column.key]"
+          loading="lazy"
           class="common-fields__image"
           :src="record[column.key]"
-          :preview-src-list="record[column.key] ? [record[column.key]] : []"
+          :preview-src-list="[record[column.key]]"
           fit="cover"
           preview-teleported
-          alt="图片字段"
-        />
+          :alt="column.title || fields[column.key].chineseName || '图片字段'"
+        >
+          <template #error><span>无法加载</span></template>
+        </el-image>
+        <span v-else>未设置</span>
       </div>
     </template>
     <template
@@ -35,14 +40,11 @@
       </p>
     </template>
     <template v-else-if="fields[column.key]?.type == 'Object'">
-      <el-tooltip placement="top" :show-after="200">
-        <template #content>
-          <p>
-            {{ JSON.stringify(record[column.key]) }}
-          </p>
-        </template>
-        <p>{{ JSON.stringify(record[column.key], null, 2) }}</p>
-      </el-tooltip>
+      <details v-if="record[column.key] != null">
+        <summary>展开{{ column.title || "对象" }}详情</summary>
+        <pre>{{ data_dict(column, record, fields) }}</pre>
+      </details>
+      <span v-else>未设置</span>
     </template>
     <template v-else-if="fields[column.key]?.type == 'Array'">
       <span v-for="(item, index) in record[column.key]" :key="index">
@@ -56,7 +58,7 @@
     </template>
     <template v-else-if="fields[column.key]?.type == 'Pointer'">
       <p>
-        {{ data_dict(column, record, fields) }}
+        {{ data_dict(column, record, fields) || "未设置" }}
       </p>
     </template>
     <template v-else>
@@ -86,9 +88,9 @@ const props = defineProps({
 </script>
 
 <style lang="scss" scoped>
-p {
-  margin: 0;
-}
+p, pre { margin: 0; overflow-wrap: anywhere; }
+pre { white-space: pre-wrap; text-align: start; max-height: 14rem; overflow: auto; }
+summary { color: var(--el-color-primary); cursor: pointer; }
 
 .common-fields__inline {
   display: flex;

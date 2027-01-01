@@ -9,9 +9,9 @@
   >
     <el-descriptions :title="dataMap.name" :column="isNarrow ? 1 : 2" border size="small">
       <el-descriptions-item
-        v-for="(key, index) in Object.keys(props.fields)"
-        :key="index"
-        :label="props.fields[key].chineseName"
+        v-for="key in fieldNames"
+        :key="key"
+        :label="props.fields[key].chineseName || key"
       >
         {{ colValue(dataMap[key], props.fields[key]) }}
       </el-descriptions-item>
@@ -45,6 +45,7 @@ const props = defineProps({
   },
 });
 
+const fieldNames = computed(() => Object.keys(props.fields));
 const visible = ref(props.modelValue);
 const modalWidth = ref("600px");
 const isNarrow = useMediaQuery("(max-width: 699px)");
@@ -78,7 +79,8 @@ watch(visible, (nextVisible) => {
  */
 const colValue = (value, colOption) => {
   if (value === null || value === undefined || value === "") return "未设置";
-  return data_dict({ key: "value" }, { value }, { value: colOption });
+  const label = data_dict({ key: "value" }, { value }, { value: colOption });
+  return label === "" ? "未设置" : label;
 };
 
 const dialogWidth = computed(() => (isNarrow.value ? "calc(100% - 24px)" : modalWidth.value));

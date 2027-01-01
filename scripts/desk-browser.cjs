@@ -67,9 +67,26 @@ async function main() {
           if(fail) return respond({},503);
           return respond({revision:revision+(changed?1:0),tasks,tracking:false,pages:["qa-rows"],pins:[],recent:[],taskBatch:true,journalSupport:true,progressSupport:true,slotSupport:true,planning:true,capacity:{week:[60,60,60,60,60,0,0],overrides:[]}});
         }
+        if (url.pathname === "/api/account/views/Record") return respond({ items: [], revision: 0, cardLayouts: true });
         if(url.pathname==="/api/data/query"){
           const q=req.postDataJSON();
           if(q.className==="Module") return respond({data:[{objectId:"qa-module",name:"运营",path:"regression",menu:true,routes:[{objectId:"qa-rows",name:"工作台",path:"rows",menu:true,targetClass:"Record",pageComponent:"/Wrapper"}]}],count:1});
+          if (q.className === "Schema") return respond({ data: [{ objectId: "schema", fields: {
+            name: { type: "String", chineseName: "品名", isTable: true },
+            status: { type: "String", chineseName: "状态", isTable: true },
+            stock: { type: "Number", chineseName: "库存", isTable: true },
+            day: { type: "Date", chineseName: "采集日期", isTable: true },
+            avatar: { type: "String", chineseName: "图片", isTable: true },
+            info: { type: "Object", chineseName: "规格", isTable: true },
+            other: { type: "String", chineseName: "其他", isTable: false },
+          } }], count: 1 });
+          if (q.className === "Record") return respond({ data: [
+            { objectId: "a", name: "芯片", status: "复核", stock: 0, other: "隐藏内容", info: { lot: "批次A" }, day: { __type: "Date" } },
+            { objectId: "b", name: "电阻", status: "复核", stock: 12 },
+            { objectId: "c", name: "电容", status: "复核" },
+            { objectId: "d", name: "二极管", status: "完成", stock: 2 },
+            { objectId: "e", name: "电感", status: "完成", stock: 1 },
+          ], count: 5 });
           return respond({data:[],count:0});
         }
         return respond({});
@@ -172,6 +189,37 @@ async function main() {
       await desk.getByText("个人数据暂不可用，可继续搜索菜单").waitFor();
       assert.equal(downloads,1);
       fail=false;
+      await page.goto(base + "/regression/rows");
+      await page.getByRole("button", { name: /^个人视图（/ }).click();
+      const appearance = page.getByRole("dialog", { name: "个人视图" });
+      await appearance.getByLabel("阅读方式").selectOption("cards");
+      await appearance.getByLabel("卡片分组").selectOption("status");
+      await appearance.getByLabel("卡片首屏列数").selectOption("2");
+      await appearance.getByRole("button", { name: "仅应用布局" }).click();
+      const cards = page.getByRole("region", { name: "业务卡片" });
+      await cards.getByText("仅整理本页 5 行 · 2 组").waitFor();
+      const item = cards.locator("article").first();
+      assert.equal(await cards.locator("article details dl").count(), 0);
+      await item.locator("summary").click();
+      await item.getByText("未设置", { exact: true }).first().waitFor();
+      assert.equal(await item.locator("img").count(), 0);
+      await item.getByText("展开规格详情").click();
+      await item.getByText(/批次A/).waitFor();
+      await cards.getByRole("button", { name: "回到本页查找" }).last().click();
+      assert(await cards.locator(".cards__tools summary").evaluate(el => el === document.activeElement));
+      await page.keyboard.press("Enter");
+      await cards.getByLabel("本页关键词").fill("隐藏内容");
+      await cards.getByText(/当前页没有符合条件/).waitFor();
+      await cards.getByLabel("本页关键词").fill("");
+      await cards.getByRole("combobox", { name: "重点列" }).selectOption("stock");
+      await cards.getByText("库存小计 12 · 有效 2/3").waitFor();
+      await cards.getByLabel("组内顺序").selectOption("desc");
+      assert.match(await item.innerText(), /电阻/);
+      await cards.getByLabel("只看重点列未填写").check();
+      await cards.getByText("库存小计 无样本 · 有效 0/1").waitFor();
+      assert.match(await item.innerText(), /电容/);
+      assert(await cards.evaluate(el => el.scrollWidth <= el.clientWidth + 2));
+      console.log("PASS " + width + "px 真实业务页入口、图片空值、对象详情、隐藏列排除、卡片小计与缺量排序");
       assert(!issues.length,issues.join("\n"));
       console.log("PASS "+width+"px 实际首页: 工时筛选、倒序、跨段CSV、取消、清单变化、刷新失败、不横向溢出");
       await ctx.close();
