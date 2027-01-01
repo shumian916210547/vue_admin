@@ -18,6 +18,10 @@
           :aria-pressed="filter === choice.id" @click="select(choice.id)">{{ choice.label }} {{ counts[choice.id] }}</el-button>
         <el-button v-if="filter === 'done' && !word && !narrow && filtered.length" size="small" text type="danger" :disabled="busy" @click="remove()">清理已完成</el-button>
       </div>
+      <div v-if="state.progressSupport && tasks.length" class="desk__buttons">
+        <el-button v-if="followCount" size="small" :disabled="busy" @click="showDue">应跟进 {{ followCount }}</el-button>
+        <el-button v-if="counts.done" size="small" :disabled="busy" @click="recapOpen = true">完工回顾</el-button>
+      </div>
       <div class="desk__buttons" v-if="tasks.length > 4 || word">
         <el-input v-model="word" type="search" maxlength="72" clearable size="small" aria-label="检索当前待办分类" placeholder="按标题或页面查找" style="max-width:230px" />
         <span role="status">匹配 {{ filtered.length }} 项</span>
@@ -39,12 +43,18 @@
             <label>开始日<input type="date" v-model="criteria.start" aria-label="截止开始日" /></label>
             <label>结束日<input type="date" v-model="criteria.end" aria-label="截止结束日" /></label>
           </template>
+          <label v-if="state.progressSupport">执行进度<select v-model="criteria.phase" aria-label="执行进度">
+            <option value="">全部进度</option><option value="unfinished">步骤未完</option><option value="ready">步骤已齐且无跟进</option>
+            <option value="allFollow">有跟进安排</option><option value="due">今天或之前应跟进</option><option value="repeated">延期两次及以上</option>
+            <option v-for="(label, key) in kinds" :key="key" :value="key">{{ label }}</option>
+          </select></label>
           <label>工时核查<select v-model="criteria.time" aria-label="待办工时核查">
             <option value="">不限工时</option><option value="missing">未估时</option>
             <option value="empty">未记实耗</option><option value="recorded">已记实耗（含零）</option><option value="over">实耗超出预计</option>
           </select></label>
           <label>排序<select v-model="criteria.rank" aria-label="待办顺序">
             <option value="">截止日优先</option><option value="priority">重要优先</option>
+            <option v-if="state.progressSupport" value="follow">跟进日优先</option>
             <option value="short">预计用时短优先</option><option value="spent">实耗用时长优先</option><option value="over">超时多优先</option>
           </select></label>
         </div>
@@ -67,11 +77,14 @@
       <p v-if="exportNotice" role="status" class="desk__export-help">{{ exportNotice }}</p>
       <el-button v-if="state.taskBatch && filtered.length" :disabled="busy" size="small" @click="batch = true">批量整理</el-button>
       <DeskBatch v-if="batch" :items="filtered" :completed="filter === 'done'" @close="batch = false" @applied="applied" />
-      <article v-for="item in visible" :key="item.id" class="desk__row">
+      <article v-for="item in visible" :key="item.id" class="desk__row" :aria-label="item.title">
         <el-checkbox :model-value="item.done" :aria-label="(item.done ? '重新打开' : '完成') + item.title"
-          :disabled="busy" @change="sync({ action: 'finish', id: item.id, enabled: $event })" />
+          :disabled="busy || (!item.done && pending(item))" @change="sync({ action: 'finish', id: item.id, enabled: $event })" />
         <div class="desk__note">
           <strong>{{ item.title }}</strong>
+          <small v-if="item.steps || item.follow" class="desk__minutes">{{ statusLine(item, today) }}{{ pending(item) ? " · 请先处理再完成" : "" }}</small>
+          <small v-if="item.follow" class="desk__minutes">下一步 · {{ item.follow.next }}</small>
+          <small v-if="item.done && item.completedAt" class="desk__minutes">完成于 {{ finishedOn(item.completedAt) }}</small>
           <small v-if="narrow" class="desk__minutes">预计 {{ item.estimate ?? "未填" }} · 实耗 {{ item.spent ?? "未填" }}（分钟）</small>
           <div class="desk__buttons">
             <el-tag v-if="item.priority === 'high'" type="warning" size="small">重要</el-tag>
@@ -83,6 +96,8 @@
             </el-button>
           </div>
         </div>
+        <el-button v-if="state.progressSupport && (!item.done || item.steps)" size="small" text :disabled="busy"
+          :aria-label="'执行与跟进 ' + item.title" @click="progressId = item.id">执行</el-button>
         <el-button size="small" text :disabled="busy" @click="edit(item)">编辑</el-button>
         <el-button size="small" text type="danger" :disabled="busy" @click="remove(item)">删除</el-button>
       </article>
@@ -109,6 +124,8 @@
       </div>
     </template>
     <DeskChecklists v-if="lists" :today="today" @close="lists = false" />
+    <DeskProgress v-if="progressId" :id="progressId" :today="today" @close="progressId = ''" />
+    <DeskRecap v-if="recapOpen" :today="today" @close="recapOpen = false" />
     <DeskJournal v-if="journal" :today="today" @close="journal = false" />
     <DeskLoad v-if="loadOpen" :today="today" @close="loadOpen = false" />
     <DeskAgenda v-if="planning" :today="today" @close="planning = false" />
@@ -156,6 +173,7 @@ import { computed, defineAsyncComponent, inject, onBeforeUnmount, ref, watch } f
 import { ElMessageBox, ElNotification } from "element-plus";
 import { Mixins } from "@/mixins";
 import { taskCounts, reconcile } from "@/utils/schedule.mjs";
+import { finishedOn, kinds, pending, statusLine } from "@/utils/progress.mjs";
 import { taskCriteria, taskReview } from "@/utils/task-filter.mjs";
 import { taskList } from "@/service/desk";
 import { CsvSheet } from "@/utils/csv";
@@ -170,6 +188,9 @@ function applied(count) {
 }
 const DeskChecklists = defineAsyncComponent(() => import("@/components/DeskChecklists.vue"));
 const lists = ref(false);
+const DeskProgress = defineAsyncComponent(() => import("@/components/DeskProgress.vue"));
+const DeskRecap = defineAsyncComponent(() => import("@/components/DeskRecap.vue"));
+const progressId = ref(""), recapOpen = ref(false);
 const DeskJournal = defineAsyncComponent(() => import("@/components/DeskJournal.vue"));
 const journal = ref(false);
 const DeskLoad = defineAsyncComponent(() => import("@/components/DeskLoad.vue"));
@@ -226,9 +247,17 @@ function resolve(item, remote) {
 const part = ref(0), word = ref("");
 const criteria = ref(taskCriteria());
 const narrow = computed(() => {
-  const { linked, period, time, rank } = criteria.value;
-  return Boolean(linked || period || time || rank);
+  const { phase, linked, period, time, rank } = criteria.value;
+  return Boolean(phase || linked || period || time || rank);
 });
+const followCount = computed(() => tasks.value.filter(item => !item.done && item.follow?.day <= today.value).length);
+/** @returns {void} 从全部待办切到应跟进队列，按跟进日排序。 */
+function showDue() {
+  resetSearch();
+  select("open");
+  criteria.value.phase = "due";
+  criteria.value.rank = "follow";
+}
 const available = computed(() => {
   const allowed = new Set(tasks.value.map(row => row.page));
   return pages.value.filter(item => allowed.has(item.id));
@@ -319,7 +348,7 @@ async function confirmAction(text) {
 /** @param {object} [item] 省略时只清理本人可见的已完成事项。 @returns {Promise<void>} 确认后删除，冲突保留当前列表。 */
 async function remove(item) {
   if (!item && (filter.value !== "done" || word.value || narrow.value)) return;
-  if (await confirmAction(item ? `确认删除“${item.title}”及随附的工时记录？` : "确认永久删除本人可见、含其他段在内的全部 " + counts.value.done + " 项已完成事项及随附的工时记录？")) {
+  if (await confirmAction(item ? `确认删除“${item.title}”及随附的步骤、跟进和工时记录？` : "确认永久删除本人可见、含其他段在内的全部 " + counts.value.done + " 项已完成事项及随附的步骤、跟进和工时记录？")) {
     await sync(item ? { action: "remove", id: item.id } : { action: "clearDone" });
   }
 }
