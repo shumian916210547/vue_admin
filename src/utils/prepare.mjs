@@ -1,8 +1,11 @@
+import { accounting } from "./inbound.mjs";
+
 /**
  * @param {string} text 按源格输入的日期，接受年在前的同分隔符写法或中文年月日。
  * @returns {string|null} 只接受真实日历日期，月日在前、含时间或时区的输入不猜测。
  */
 function day(text) {
+  if (/^\d{8}$/.test(text)) text = text.slice(0, 4) + "-" + text.slice(4, 6) + "-" + text.slice(6);
   const m = /^(\d{4})([-/.])(\d{1,2})\2(\d{1,2})$/.exec(text) || /^(\d{4})(年)(\d{1,2})月(\d{1,2})日$/.exec(text);
   if (!m) return null;
   const iso = [m[1], m[3].padStart(2, "0"), m[4].padStart(2, "0")].join("-");
@@ -32,7 +35,7 @@ function dictionary(source) {
  * @param {object} plan 指定动作和源列。返回操作可用于一次撤销，未经确认不改变原始值。
  * @returns {object} 将改变的单元格或暂缓行、需人核对的原行、阻止应用的配置错误。只比较已映射列。
  */
-export function prepare(rows, fields, { mode, column, source = "", other, delimiter }) {
+export function prepare(rows, fields, { mode, column, source = "", other, delimiter, width }) {
   const edits = [], warnings = [];
   const invalid = (error) => ({ edits: [], warnings: [], error });
   if (!fields.includes(column)) return invalid("请先映射列");
@@ -40,6 +43,12 @@ export function prepare(rows, fields, { mode, column, source = "", other, delimi
   if (mode === "map" && !table) return invalid("请粘贴 1 到 50 行原值和目标值，用制表符分列，两列都需有值，原值不可重复");
   if (mode === "split" && (!fields.includes(other) || other === column || !delimiter || delimiter.length > 8)) {
     return invalid("请选择另一已映射列和 1 到 8 字的分隔符");
+  }
+  if (mode === "join" && (!fields.includes(other) || other === column || typeof delimiter !== "string" || delimiter.length > 8)) {
+    return invalid("请选择另一已映射列和最多 8 字的连接符");
+  }
+  if (mode === "pad" && (!Number.isInteger(width) || width < 2 || width > 64)) {
+    return invalid("编码宽度请填 2 到 64 的整数");
   }
   let carry = null;
   const seen = new Map();
@@ -60,7 +69,18 @@ export function prepare(rows, fields, { mode, column, source = "", other, delimi
       if (text) { carry = before; continue; }
       if (fields.every((i) => !row.values[i].trim())) { carry = null; warnings.push(row.line); continue; }
       after = carry;
+    } else if (mode === "join") {
+      const suffix = row.values[other];
+      if (!text || !suffix.trim()) { warnings.push(row.line); continue; }
+      after = before + delimiter + suffix;
     } else if (!text) continue;
+    else if (mode === "pad") after = /^\d+$/.test(before) && before.length <= width ? before.padStart(width, "0") : null;
+    else if (mode === "ascii") {
+      after = before.replace(/[\uFF01-\uFF5E]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 65248)).replaceAll("\u3000", " ");
+    } else if (mode === "percent" || mode === "negative") {
+      after = accounting(text, mode);
+      if (after === undefined) continue;
+    }
     else if (mode === "map") after = table.get(before);
     else if (mode === "date") after = day(text);
     else if (mode === "grouped") {

@@ -7,6 +7,21 @@
     </div>
     <template v-if="open">
       <p>只改本页草稿。更换源数据、重新解析或关闭会清空修正。暂缓记录不会提交，可先另存已映射列，表格公式字符可能加保护前缀。</p>
+      <details v-if="valid">
+        <summary>本批列检查</summary>
+        <p>按去掉首尾空白的原文区分，忽略暂缓行。点击行号可回到对应单元格。数值和日期会在预检时按实际类型核对。</p>
+        <label>检查源列
+          <select v-model="selected" aria-label="检查源列">
+            <option v-for="i in fields" :key="i" :value="i">{{ headers[i] }}</option>
+          </select>
+        </label>
+        <p role="status">本批 {{ stats.count }} 条 · 非空不同值 {{ stats.distinct }} 种 · 重复 {{ stats.repeats.length }} 组</p>
+        <div v-for="group in buckets" :key="group.name" class="repair__bar">
+          <span>{{ group.name }}（{{ group.lines.length }}）</span>
+          <el-button v-for="line in group.lines" :key="line" size="small"
+            :aria-label="group.name + ' 第 ' + line + ' 条'" @click="locate(line, mapping[selected])">第 {{ line }} 条</el-button>
+        </div>
+      </details>
       <div class="repair__bar">
         <label>定位原数据行
           <select v-model="index" aria-label="定位原数据行">
@@ -23,7 +38,11 @@
           <span>{{ headers[i] }} → {{ labels[mapping[i]] }}</span>
           <textarea rows="2" :value="current.values[i]" :aria-label="'修正' + headers[i]" :data-column="i"
             maxlength="512" @focus="editing = false" @input="edit(i, $event.target.value)" />
-          <small v-if="current.values[i] !== cells[index][i]">原值 {{ cells[index][i] || '（空）' }}</small>
+          <small :class="{ 'repair__over': current.values[i].length > 512 }">{{ current.values[i].length }}/512</small>
+          <template v-if="current.values[i] !== cells[index][i]">
+            <small>原值 {{ cells[index][i] || '（空）' }}</small>
+            <el-button size="small" :aria-label="'还原原格 ' + headers[i]" @click="restoreCell(i)">还原原格</el-button>
+          </template>
         </label>
       </div>
       <IntakePreparation v-if="valid" :headers="headers" :fields="fields" :rows="rows" :types="types" @apply="patch" />
@@ -47,7 +66,8 @@
 
 <script setup>
 import { computed, nextTick, ref, watch } from "vue";
-import IntakePreparation from "./IntakePreparation.vue";
+import IntakePreparation from "@/components/IntakePreparation.vue";
+import { profile } from "@/utils/inbound.mjs";
 import { CsvSheet } from "@/utils/csv";
 import { matchLines, project } from "@/utils/repairs.mjs";
 const props = defineProps({ rows: Array, cells: Array, headers: Array, mapping: Array, labels: Object, types: Array, valid: Boolean });
@@ -56,12 +76,20 @@ const index = ref(0), open = ref(false), column = ref(null), from = ref(""), to 
 const current = computed(() => props.rows[index.value]);
 const held = computed(() => props.rows.filter((row) => row.held).length);
 const fields = computed(() => props.mapping.flatMap((key, i) => key ? [i] : []));
+const selected = ref(null);
+const stats = computed(() => profile(props.rows, selected.value));
+const buckets = computed(() => [
+  { name: "空白", lines: stats.value.gaps },
+  { name: "首尾空白", lines: stats.value.padded },
+  { name: "超过 512 字符", lines: stats.value.long },
+  ...stats.value.repeats.map((lines, i) => ({ name: "重复组 " + (i + 1), lines })),
+]);
 const matches = computed(() => matchLines(props.rows, column.value, from.value, to.value));
 const changes = computed(() => props.rows.flatMap(({ line, values, held }) => values.flatMap((after, i) => {
   const before = props.cells[line - 1][i];
   return before === after ? [] : [{ id: line + "/" + i, line, held, column: i, before, after }];
 })));
-watch(fields, (list) => { redo.value = []; column.value = list[0]; from.value = to.value = ""; }, { immediate: true });
+watch(fields, (list) => { redo.value = []; selected.value = column.value = list[0]; from.value = to.value = ""; }, { immediate: true });
 watch(index, () => { editing.value = false; });
 
 /** @param {object[]} edits 修改的行和列或暂缓标记。 @param {boolean} [skip] 撤销和连续输入不创建新历史。 @returns {object[]} 返回反向编辑。每次替换为新草稿，保留最近 30 步反向操作。 */
@@ -89,6 +117,10 @@ function patch(edits, skip = false) {
 }
 /** @param {number} i 源列下标。 @param {string} value 新值。 @returns {void} 合并一次聚焦期间的连续输入。 */
 function edit(i, value) { patch([{ index: index.value, column: i, value }], editing.value); editing.value = true; }
+/** @param {number} i 当前行的映射源列。 @returns {void} 只还原该单元格，保留其他修改及撤销能力。 */
+function restoreCell(i) {
+  patch([{ index: index.value, column: i, value: props.cells[index.value][i] }]);
+}
 /** @returns {void} 应用已展示范围的精确替换。 */
 function replace() { patch(matches.value.map((line) => ({ index: line - 1, column: column.value, value: to.value }))); }
 /** @returns {void} 还原原始值和暂缓状态，仍支持撤销。 */
@@ -132,5 +164,6 @@ defineExpose({ locate });
 label { display: grid; align-content: start; min-width: 0; gap: 6px; }
 select, input, textarea { color: inherit; background: var(--app-surface); padding: 6px; border: 1px solid var(--app-border-soft); border-radius: 5px; min-width: 0; max-width: 100%; font: inherit; }
 summary { cursor: pointer; padding: 8px 0; }
+.repair__over { color: var(--el-color-danger); }
 small, p { white-space: pre-wrap; line-height: 1.5; }
 </style>
