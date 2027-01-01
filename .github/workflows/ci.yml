@@ -23,5 +23,7 @@ jobs:
       - run: npm run test:regression
       - run: npm run build
       - run: npm run test:toolchain
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:desk-browser
       - run: npm run audit:prod
       - run: npm audit --audit-level=high
