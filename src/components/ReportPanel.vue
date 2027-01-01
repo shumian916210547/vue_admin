@@ -6,7 +6,7 @@
       <div class="report__controls">
         <label>计算方式
           <select v-model="mode" aria-label="试算方式">
-            <option v-for="(item, id) in models" :key="id" :value="id" :disabled="unavailable(item)">{{ item.name }}</option>
+            <option v-for="(item, id) in availableModels" :key="id" :value="id" :disabled="unavailable(item)">{{ item.name }}</option>
           </select>
         </label>
         <label>按列分组
@@ -25,22 +25,33 @@
           <label>补足到<input v-model="target" type="number" min="0" step="any" aria-label="目标数量" /></label>
           <label>每包数量<input v-model="pack" type="number" min="0" step="any" aria-label="每包数量" /></label>
         </template>
-        <label v-else>{{ model.second }}
+        <label v-else-if="!model.single">{{ model.second }}
           <select v-model="second" :aria-label="model.pair ? '第二日期列' : '第二数值列'">
             <option v-for="item in secondOptions" :key="item.key" :value="item.key" :disabled="first === item.key">{{ item.title }}</option>
           </select>
         </label>
+        <template v-if="mode === 'specification'">
+          <label>规格下限<input type="number" v-model="low" step="any" aria-label="规格下限"></label>
+          <label>规格上限<input type="number" v-model="high" step="any" aria-label="规格上限"></label>
+        </template>
+        <label v-if="mode === 'roundTrip'">绝对容限<input type="number" v-model="tolerance" step="any" min="0" aria-label="绝对容限"></label>
         <label v-if="model.day">{{ model.day }}（UTC）<input v-model="day" type="date" aria-label="核算日期" min="1000-01-01" max="9999-12-31" /></label>
         <label v-if="model.span">每期天数<input v-model="span" type="number" min="1" max="366" step="1" aria-label="每期天数" /></label>
       </div>
-      <p>{{ model.note }} {{ model.require || "缺值行不计入样本。" }}</p>
-      <p v-if="Object.values(models).some(unavailable)">灰色选项缺少可见列。数值配对需两个数值列，日期试算需日期与数字，或两个日期列。</p>
       <div class="report__bar">
-        <el-button type="primary" size="small" :loading="loading" @click="calculate(false)">按当前查询试算</el-button>
+        <label><input type="checkbox" v-model="eligibleOnly"> 仅显示可用方式</label>
+        <el-button v-if="model.second && (!model.date || model.pair)" size="small" :disabled="loading" @click="swap">交换两列</el-button>
+      </div>
+      <p>{{ model.note }} {{ model.require || "缺值行不计入样本。" }}</p>
+      <p v-if="!eligibleOnly && Object.values(models).some(unavailable)">灰色选项缺少可见列。数值配对需两个数值列，日期试算需日期与数字，或两个日期列。</p>
+      <p v-if="warning" role="alert">{{ warning }}</p>
+      <div class="report__bar">
+        <el-button :disabled="!!warning" type="primary" size="small" :loading="loading" @click="calculate(false)">按当前查询试算</el-button>
         <el-button v-if="report" size="small" :disabled="loading" @click="calculate(true)">复验并下载汇总</el-button>
       </div>
       <p v-if="error" role="alert">{{ error }}</p>
       <template v-if="report">
+        <p>核对时间 {{ report.checkedAt }} · 全部授权汇总不随下方分组筛选改变。</p>
         <p role="status">授权 {{ report.total.count }} 行 · 参与 {{ report.total.samples }} 行 · 缺值 {{ report.total.missing }} 行 · 不适用 {{ report.total.invalid }} 行</p>
         <div v-if="report.total.outputs" class="report__totals">
           <div v-for="(label, i) in model.labels" :key="label">{{ label }}<strong>{{ report.total.outputs[i] ?? "无基数" }}</strong></div>
@@ -48,13 +59,54 @@
         <p v-else>没有可计算的样本</p>
         <template v-if="report.groups.length">
           <div class="report__bar">
-            <strong>{{ groups.length }} 组</strong>
+            <strong role="status">匹配 {{ groups.length }} / {{ report.groups.length }} 组</strong>
             <el-input v-model="keyword" aria-label="查找分组" placeholder="查找分组" clearable />
             <select v-model="order" aria-label="试算结果排序">
-              <option :value="-1">按样本数降序</option>
-              <option v-for="(label, i) in model.labels" :key="label" :value="i">{{ label }}降序</option>
+              <option :value="-1">按样本数{{ ascending ? "升序" : "降序" }}</option>
+              <option v-for="(label, i) in model.labels" :key="label" :value="i">{{ label }}{{ ascending ? "升序" : "降序" }}</option>
             </select>
+            <button type="button" class="report__sort" @click="ascending = !ascending">改为{{ ascending ? "降序" : "升序" }}</button>
           </div>
+          <details>
+            <summary>筛选、排名与图表</summary>
+            <div class="report__controls">
+              <label>数据检查<select v-model="issue" aria-label="分组数据检查">
+                <option value="">全部组</option><option value="excluded">含缺值或不适用</option><option value="empty">当前指标无基数</option>
+              </select></label>
+              <label>最低样本数<input v-model="minimum" type="number" min="0" max="2000" placeholder="不限"></label>
+              <label>指标下限<input v-model="lower" type="number" step="any" placeholder="不限"></label>
+              <label>指标上限<input v-model="upper" type="number" step="any" placeholder="不限"></label>
+              <label>按排序取前几组<select v-model="top" aria-label="排名数量">
+                <option :value="0">不限制</option><option v-for="n in [3, 5, 10, 20]" :key="n" :value="n">前 {{ n }} 组</option>
+              </select></label>
+              <label>显示方式<select v-model="layout" aria-label="分组显示方式">
+                <option value="list">详细列表</option><option value="chart">指标条形图</option><option value="table">紧凑表格</option>
+              </select></label>
+            </div>
+            <p>按「{{ metric }}」筛选和排名，包含边界，先筛后取前几组。同值保持原顺序。更换指标会清除上下限。</p>
+            <el-button size="small" @click="resetGroups">还原分组范围</el-button>
+          </details>
+          <p v-if="groupWarning" role="alert">{{ groupWarning }}</p>
+          <p v-else-if="!groups.length" role="status">没有符合条件的组，可还原范围或放宽筛选。</p>
+          <div v-else-if="layout === 'chart'">
+            <p>{{ metric }} · 条长按当前匹配组的绝对值比较，正负以数字为准。</p>
+            <div v-for="item in groups" :key="JSON.stringify(item.label)" class="report__chart">
+              <span>{{ labelOf(item.label) }}</span>
+              <span class="report__track" aria-hidden="true"><i :class="{ negative: reading(item) < 0 }" :style="{ width: bar(item) }"></i></span>
+              <strong>{{ reading(item) ?? "无基数" }}</strong>
+            </div>
+          </div>
+          <div v-else-if="layout === 'table'" class="report__table" role="region" tabindex="0" aria-label="分组指标横向表格">
+            <table>
+              <caption>{{ model.name }} · 匹配组</caption>
+              <thead><tr><th scope="col">分组</th><th scope="col">样本</th><th v-for="label in model.labels" :key="label" scope="col">{{ label }}</th></tr></thead>
+              <tbody><tr v-for="item in groups" :key="JSON.stringify(item.label)">
+                <th scope="row">{{ labelOf(item.label) }}</th><td>{{ item.samples }} / {{ item.count }}</td>
+                <td v-for="(label, i) in model.labels" :key="label">{{ item.outputs?.[i] ?? "无基数" }}</td>
+              </tr></tbody>
+            </table>
+          </div>
+          <template v-else>
           <article v-for="item in groups" :key="JSON.stringify(item.label)">
             <strong>{{ labelOf(item.label) }}</strong>
             <small>参与 {{ item.samples }} / {{ item.count }} · 缺值 {{ item.missing }} · 不适用 {{ item.invalid }}</small>
@@ -63,6 +115,7 @@
             </div>
             <span v-else>没有可计算的样本</span>
           </article>
+          </template>
           <el-button size="small" :disabled="loading || !groups.length" @click="calculate(true, true)">复验并仅下载匹配组（{{ groups.length }}）</el-button>
           <p>下载汇总包含合计及全部组。仅下载匹配组时按当前查找与排序交付，不带全局合计或查找词。</p>
         </template>
@@ -72,6 +125,7 @@
 </template>
 
 <script setup>
+import { operations, matchGroups, groupLabel as labelOf, groupError } from "@/utils/operations.mjs";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { readReport } from "@/service/base.service";
 import { CsvSheet } from "@/utils/csv";
@@ -85,6 +139,7 @@ const dates = computed(() => eligible.value.filter(({ key }) => props.fields[key
 const categories = computed(() => eligible.value.filter(({ key }) => ["String", "Boolean"].includes(props.fields[key].type)));
 /** 输出顺序是服务端模型契约，标题同时用于屏幕和 CSV。 */
 const models = {
+  ...operations,
   supply: { name: "补货测算", first: "现有数量", labels: ["待补行数", "实际缺口", "按包装补货", "包装余量"], note: "仅针对严格低于警戒值的行，逐行补至目标并向上取整包。" },
   gap: { name: "计划与实际", first: "实际", second: "计划", labels: ["不足行数", "不足合计", "超出合计", "净差"], note: "不足与超出分别统计，净差为实际减计划。" },
   value: { name: "数量与单价", first: "数量", second: "单价", labels: ["数量合计", "金额合计"], note: "将每行数量乘以该行单价后加总，负数按原符号参与。" },
@@ -108,6 +163,10 @@ function unavailable(item) {
   if (item.date) return !dates.value.length || !numbers.value.length;
   return numbers.value.length < (item.second ? 2 : 1);
 }
+const eligibleOnly = ref(false);
+const availableModels = computed(() => Object.fromEntries(Object.entries(models).filter(([, item]) => !eligibleOnly.value || !unavailable(item))));
+const low = ref(""), high = ref(""), tolerance = ref(0);
+const ascending = ref(false), issue = ref(""), minimum = ref(""), lower = ref(""), upper = ref(""), top = ref(0), layout = ref("list");
 const opened = ref(false);
 const mode = ref("supply");
 const model = computed(() => models[mode.value]);
@@ -130,20 +189,42 @@ let selecting = false;
 const command = computed(() => ({
   ...(model.value.day ? { day: day.value } : {}), ...(model.value.span ? { span: span.value } : {}),
   mode: mode.value, key: first.value, group: group.value || null,
-  ...(mode.value === "supply" ? { floor: floor.value, target: target.value, pack: pack.value } : { second: second.value }),
+  ...(mode.value === "supply" ? { floor: floor.value, target: target.value, pack: pack.value } : model.value.single ? {} : { second: second.value }),
+  ...(mode.value === "specification" ? { low: low.value, high: high.value } : {}),
+  ...(mode.value === "roundTrip" ? { tolerance: tolerance.value } : {}),
 }));
 
-/** @param {unknown} label 分组原值。 @returns {string} 区分空白、空值和布尔否。 */
-function labelOf(label) {
-  if (label === null) return "未填写";
-  if (typeof label === "boolean") return label ? "是" : "否";
-  return JSON.stringify(label);
+/** @returns {void} 交换同类列，原结果由命令监听器撤下。 */
+function swap() { [first.value, second.value] = [second.value, first.value]; }
+const warning = computed(() => {
+  if (unavailable(model.value)) return "可见列不足，请更换计算方式。";
+  if (mode.value === "specification" && (![low.value, high.value].every(Number.isFinite) || low.value > high.value)) return "请填写有效的规格上下限。";
+  if (mode.value === "roundTrip" && (!Number.isFinite(tolerance.value) || tolerance.value < 0)) return "请输入非负绝对容限。";
+  if (mode.value === "supply" && (![floor.value, target.value, pack.value].every(Number.isFinite) ||
+    floor.value < 0 || target.value < floor.value || pack.value <= 0)) return "请填写非负警戒及不低于警戒的目标，包装量必须为正。";
+  if (model.value.span && (!Number.isInteger(span.value) || span.value < 1 || span.value > 366)) return "每期天数为 1 至 366 的整数。";
+  if (model.value.day && (!day.value || day.value < "1000-01-01" || day.value.length !== 10)) return "请选择有效的核算日期。";
+  return "";
+});
+const range = computed(() => ({ keyword: keyword.value, order: order.value, ascending: ascending.value,
+  minimum: minimum.value, issue: issue.value, top: top.value, lower: lower.value, upper: upper.value }));
+const groupWarning = computed(() => groupError(range.value));
+const groups = computed(() => groupWarning.value ? [] : matchGroups(report.value?.groups || [], range.value));
+const metric = computed(() => order.value < 0 ? "样本数" : model.value.labels[order.value]);
+/** @param {object} item 单个汇总。@returns {number|null} 当前指标，缺失保持空。 */
+function reading(item) { return order.value < 0 ? item.samples : item.outputs?.[order.value] ?? null; }
+const peak = computed(() => Math.max(0, ...groups.value.map(item => Math.abs(reading(item) ?? 0))));
+/** @param {object} item 当前组。@returns {string} 先做归一化再转百分比，避免极值溢出。 */
+function bar(item) { return (peak.value ? Math.abs(reading(item) ?? 0) / peak.value * 100 : 0) + "%"; }
+/** @returns {void} 清除全部本地选项，保留服务端结果。 */
+function resetGroups() {
+  keyword.value = issue.value = minimum.value = lower.value = upper.value = "";
+  top.value = 0;
+  order.value = -1;
+  ascending.value = false;
+  layout.value = "list";
 }
-/** @param {object} item 授权分组摘要。 @returns {number} 空组始终置后。 */
-function rank(item) { return order.value < 0 ? item.samples : item.outputs?.[order.value] ?? -Infinity; }
-const groups = computed(() => (report.value?.groups || [])
-  .filter((item) => labelOf(item.label).toLowerCase().includes(keyword.value.trim().toLowerCase()))
-  .sort((a, b) => rank(b) - rank(a)));
+watch(order, () => { lower.value = upper.value = ""; }, { flush: "sync" });
 
 /** @returns {void} 关闭、修改输入和切换查询都取消旧响应，避免复用过期试算。 */
 function reset() {
@@ -152,10 +233,10 @@ function reset() {
   selecting = false;
   loading.value = false;
   report.value = null;
-  keyword.value = error.value = "";
-  order.value = -1;
+  error.value = "";
+  resetGroups();
 }
-watch([keyword, order], () => {
+watch(range, () => {
   if (!selecting || !loading.value) return;
   generation++;
   reader?.abort();
@@ -179,6 +260,9 @@ function open() {
   day.value = new Date().toISOString().slice(0, 10);
   span.value = 7;
   group.value = "";
+  low.value = high.value = "";
+  tolerance.value = 0;
+  eligibleOnly.value = false;
   floor.value = target.value = "";
   pack.value = 1;
   mode.value = numbers.value.length ? "supply" : "cycle";
@@ -187,7 +271,9 @@ function open() {
 }
 /** @param {object} data 最新复验通过的结果。 @param {object[]} [matched] 需要单独交接的分组。 @returns {void} 只交付确认范围及依据，不包含原始行和筛选词。 */
 function download(data, matched) {
-  const details = mode.value === "supply" ? `${first.value} < ${floor.value}，补足到 ${target.value}，每包 ${pack.value}` : [first.value, second.value, model.value.day && day.value + " UTC", model.value.span && span.value + " 天"].filter(Boolean).join(" / ");
+  const details = mode.value === "supply" ? `${first.value} < ${floor.value}，补足到 ${target.value}，每包 ${pack.value}` : [first.value, model.value.second && second.value,
+    mode.value === "specification" && "规格 " + low.value + " 至 " + high.value,
+    mode.value === "roundTrip" && "绝对容限 " + tolerance.value, model.value.day && day.value + " UTC", model.value.span && span.value + " 天"].filter(Boolean).join(" / ");
   const headings = ["核对时间", "计算方式", "列与参数", "分组列", "分组", "总行数", "样本数", "缺值", "不适用", ...model.value.labels];
   const values = (matched || [data.total, ...data.groups]).map((item, index) => [
     data.checkedAt, model.value.name, details, group.value, matched || index ? labelOf(item.label) : "合计",
@@ -203,7 +289,7 @@ function sameSummary(a, b) {
 }
 /** @param {boolean} save 是否在总计及所有分组复验一致后下载。 @param {boolean} [partial] 只交接匹配组。 @returns {Promise<void>} 错误时清除上次结果，迟到响应丢弃。 */
 async function calculate(save, partial = false) {
-  if (loading.value || props.busy || (save && !report.value)) return;
+  if (loading.value || props.busy || warning.value || (save && !report.value) || (partial && !groups.value.length)) return;
   const version = ++generation;
   error.value = "";
   loading.value = true;
@@ -240,5 +326,20 @@ async function calculate(save, partial = false) {
 .report__totals strong { display: block; color: var(--app-ink); font-size: 20px; }
 .report__bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
 .report__bar .el-input { width: 160px; }
+.report > * { min-width: 0; }
+.report summary, .report__sort { cursor: pointer; }
+.report__sort { background: var(--app-surface); border: 1px solid var(--app-border); border-radius: var(--app-radius-sm); color: inherit; padding: 6px; }
+.report details > * { margin-block: 6px; }
+.report__chart { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) minmax(0, 1fr); gap: 10px; align-items: center; margin-block: 12px; }
+.report__track { background: var(--app-surface-muted); height: 12px; border-radius: var(--app-radius-sm); }
+.report__track i { display: block; height: 100%; background: var(--el-color-primary); }
+.report__track i.negative { background: var(--el-color-warning); }
+.report__table { overflow: auto; max-height: 40dvh; font-variant-numeric: tabular-nums; }
+.report__table table { width: 100%; border-spacing: 0; }
+.report__table th, .report__table td { padding: 8px; min-width: 90px; text-align: right; border-bottom: 1px solid var(--app-border-soft); }
+.report__table th { position: sticky; background: var(--app-surface); color: var(--app-ink); }
+.report__table thead th { top: 0; z-index: 1; }
+.report__table th:first-child { left: 0; text-align: left; max-width: 160px; }
+.report__table thead th:first-child { z-index: 2; }
 .report article { display: grid; gap: 4px; border-top: 1px solid var(--app-border); padding-top: 8px; }
 </style>
